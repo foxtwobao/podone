@@ -23,12 +23,11 @@
 #include "application.h"
 #include "audio_codec.h"
 #include "board.h"
-#include "crystal_gif_player.h"
-#include "crystal_persona_assets.h"
 #include "display/lcd_display.h"
 #include "eye_model.h"
 #include "mood_map.h"
 #include "settings.h"
+#include "wifi_ui.h"
 
 // Screen geometry for the eye UI. Large is the full-screen zero-text layout;
 // Small is reserved strictly for Wi-Fi provisioning, activation code, and errors.
@@ -58,10 +57,6 @@ public:
             lv_timer_delete(frame_timer_);
         if (performance_timer_)
             lv_timer_delete(performance_timer_);
-        if (crystal_buf_) {
-            lv_free(crystal_buf_);
-            crystal_buf_ = nullptr;
-        }
     }
 
     void SetupUI() override {
@@ -104,16 +99,12 @@ public:
             [](lv_event_t* e) { ++static_cast<EyeDisplay*>(lv_event_get_user_data(e))->refreshes_; },
             LV_EVENT_REFR_READY, this);
 
-        {
-            Settings settings("podone", false);
-            const int saved = settings.GetInt("persona", 0);
-            persona_ = (saved == 1) ? Persona::Crystal : Persona::Classic;
-        }
-        InitCrystalBuffer();
+        SetupWifiUi();
 
         ApplyMonochrome();
         ApplyLayout(Layout::Large);
         last_tick_ = lv_tick_get();
+        last_fail_seq_ = WifiManager::GetInstance().GetConnectFailSeq();
         if (auto refr = lv_display_get_refr_timer(display_))
             lv_timer_set_period(refr, kFrameMs);
         frame_timer_ = lv_timer_create(
@@ -121,8 +112,7 @@ public:
                 static_cast<EyeDisplay*>(lv_timer_get_user_data(timer))->Render();
             },
             kFrameMs, this);
-        ESP_LOGI(kTag, "Zero-text EyeUI ready (%dx%d), persona=%d", screen_.width, screen_.width,
-                 static_cast<int>(persona_));
+        ESP_LOGI(kTag, "Zero-text EyeUI ready (%dx%d)", screen_.width, screen_.width);
     }
 
     // Re-derive mood from device state whenever status changes, without showing text.
@@ -342,6 +332,67 @@ public:
     void OnSleepRequest(std::function<void(bool)> callback) {
         on_sleep_request_ = std::move(callback);
     }
+    void OnWifiScanRequest(std::function<void()> callback) {
+        on_wifi_scan_request_ = std::move(callback);
+    }
+    void OnWifiSelectSaved(std::function<void(const std::string&)> callback) {
+        on_wifi_select_saved_ = std::move(callback);
+    }
+    void OnWifiConnectOpen(std::function<void(const std::string&, uint8_t)> callback) {
+        on_wifi_connect_open_ = std::move(callback);
+    }
+    void OnWifiConnectPassword(
+        std::function<void(const std::string&, const std::string&, uint8_t)> callback) {
+        on_wifi_connect_password_ = std::move(callback);
+    }
+    void OnWifiStartQrConfig(std::function<void(const std::string&)> callback) {
+        on_wifi_start_qr_ = std::move(callback);
+    }
+    void OnWifiCancelConfig(std::function<void()> callback) {
+        on_wifi_cancel_config_ = std::move(callback);
+    }
+    void OnWifiRetry(std::function<void()> callback) {
+        on_wifi_retry_ = std::move(callback);
+    }
+    void SetShadeGetters(std::function<int()> get_volume_pct,
+                         std::function<int()> get_brightness_pct) {
+        get_volume_pct_ = std::move(get_volume_pct);
+        get_brightness_pct_ = std::move(get_brightness_pct);
+    }
+
+    void SetWifiScanResults(const std::vector<WifiScanEntry>& entries) {
+        if (!setup_ui_called_)
+            return;
+        DisplayLockGuard lock(this);
+        wifi_ui_.UpdateScanResults(entries);
+    }
+
+    bool DismissWifiUi() {
+        if (!setup_ui_called_)
+            return false;
+        DisplayLockGuard lock(this);
+        if (!wifi_ui_.IsOpen())
+            return false;
+        if (wifi_ui_.CurrentView() == podone::PodoneWifiUi::View::Qr) {
+            if (on_wifi_cancel_config_)
+                on_wifi_cancel_config_();
+        }
+        if (wifi_ui_.CurrentView() == podone::PodoneWifiUi::View::OfflineBar) {
+            offline_dismissed_ = true;
+        }
+        wifi_ui_.Close();
+        SyncLayoutForOverlay();
+        return true;
+    }
+
+    void OpenWifiShade() {
+        if (!setup_ui_called_)
+            return;
+        DisplayLockGuard lock(this);
+        quick_ring_open_ = false;
+        wifi_ui_.OpenShade();
+        SyncLayoutForOverlay();
+    }
 
     void PeekTelemetry(uint32_t duration_ms = 2800) {
         if (!setup_ui_called_)
@@ -366,7 +417,6 @@ private:
     enum class Layout { Large, Small };
     enum class WifiState : uint8_t { Strong, Medium, Weak, Connecting, Offline };
     enum class Gesture { None, Horizontal, Vertical, Follow };
-    enum class Persona : uint8_t { Classic = 0, Crystal = 1, Count = 2 };
 
     EyeScreen screen_;
     const EyeScreen::Layout& Spec(Layout layout) const {
@@ -386,7 +436,6 @@ private:
     };
 
     struct VisualFrame {
-        Persona persona = Persona::Classic;
         DeviceState dev_state = kDeviceStateUnknown;
         eyes::Mood mood = eyes::Mood::Idle;
         WifiState wifi = WifiState::Strong;
@@ -395,7 +444,6 @@ private:
         bool muted = false;
         bool sleeping = false;
         bool show_system_text = false;
-        bool indicator_on = false;
         bool turn_audio_started = false;
         bool voice_playing = false;
         uint8_t hud_opa = 0;
@@ -470,6 +518,23 @@ private:
     std::function<void()> on_volume_step_;
     std::function<void()> on_brightness_step_;
     std::function<void(bool)> on_sleep_request_;
+    std::function<void()> on_wifi_scan_request_;
+    std::function<void(const std::string&)> on_wifi_select_saved_;
+    std::function<void(const std::string&, uint8_t)> on_wifi_connect_open_;
+    std::function<void(const std::string&, const std::string&, uint8_t)> on_wifi_connect_password_;
+    std::function<void(const std::string&)> on_wifi_start_qr_;
+    std::function<void()> on_wifi_cancel_config_;
+    std::function<void()> on_wifi_retry_;
+    std::function<int()> get_volume_pct_;
+    std::function<int()> get_brightness_pct_;
+
+    podone::PodoneWifiUi wifi_ui_;
+    uint32_t offline_since_ = 0;
+    bool offline_dismissed_ = false;
+    uint32_t wifi_success_until_ = 0;
+    uint32_t last_fail_seq_ = 0;
+    uint32_t last_qr_poll_ = 0;
+    bool prev_config_mode_ = false;
 
     lv_indev_t* touch_ = nullptr;
     bool pressed_ = false, committed_ = false;
@@ -478,93 +543,184 @@ private:
     uint32_t press_time_ = 0, pending_tap_ = 0;
     lv_point_t pending_tap_point_{};
 
-    // Persona switching & Persona 2 (Kintsugi Crystal Youth) pre-decoded PSRAM GIF players
-    Persona persona_ = Persona::Classic;
-    uint32_t persona_indicator_until_ = 0;
-    uint32_t crystal_touch_until_ = 0;
-    uint16_t* crystal_buf_ = nullptr;
-    lv_image_dsc_t crystal_img_dsc_{};
-    podone::CrystalGifPlayer idle_gif_player_;
-    podone::CrystalGifPlayer speak_gif_player_;
-    podone::CrystalGifPlayer* active_player_ = nullptr;
-    bool crystal_initialized_ = false;
-
-    void InitCrystalBuffer() {
-        using namespace podone::crystal_assets;
-        if (!crystal_buf_) {
-            crystal_buf_ = static_cast<uint16_t*>(lv_malloc(kWidth * kHeight * sizeof(uint16_t)));
-        }
-        if (!crystal_buf_) {
-            ESP_LOGE(kTag, "Failed to allocate crystal GIF buffer in LVGL pool");
-            return;
-        }
-        // Pre-decode both GIFs into PSRAM once at boot so runtime state changes take 0ms
-        speak_gif_player_.Open(kSpeakGif, sizeof(kSpeakGif), crystal_buf_, false, 0);
-        idle_gif_player_.Open(kIdleGif, sizeof(kIdleGif), crystal_buf_, false, 0);
-        active_player_ = &idle_gif_player_;
-
-        std::memset(&crystal_img_dsc_, 0, sizeof(crystal_img_dsc_));
-        crystal_img_dsc_.header.magic = LV_IMAGE_HEADER_MAGIC;
-        crystal_img_dsc_.header.cf = LV_COLOR_FORMAT_RGB565;
-        crystal_img_dsc_.header.w = kWidth;
-        crystal_img_dsc_.header.h = kHeight;
-        crystal_img_dsc_.header.stride = kWidth * sizeof(uint16_t);
-        crystal_img_dsc_.data_size = kWidth * kHeight * sizeof(uint16_t);
-        crystal_img_dsc_.data = reinterpret_cast<const uint8_t*>(crystal_buf_);
-        crystal_initialized_ = false;
+    void SetupWifiUi() {
+        podone::PodoneWifiUi::Callbacks cbs;
+        cbs.on_close = [this]() {
+            SyncLayoutForOverlay();
+            InvalidateArea({0, 0, screen_.width - 1, screen_.width - 1});
+        };
+        cbs.on_scan_request = [this]() {
+            if (on_wifi_scan_request_)
+                on_wifi_scan_request_();
+        };
+        cbs.on_select_saved = [this](const std::string& ssid) {
+            last_fail_seq_ = WifiManager::GetInstance().GetConnectFailSeq();
+            SyncLayoutForOverlay();
+            if (on_wifi_select_saved_)
+                on_wifi_select_saved_(ssid);
+        };
+        cbs.on_connect_open = [this](const std::string& ssid, uint8_t ch) {
+            last_fail_seq_ = WifiManager::GetInstance().GetConnectFailSeq();
+            SyncLayoutForOverlay();
+            if (on_wifi_connect_open_)
+                on_wifi_connect_open_(ssid, ch);
+        };
+        cbs.on_connect_password = [this](const std::string& ssid, const std::string& pw,
+                                         uint8_t ch) {
+            last_fail_seq_ = WifiManager::GetInstance().GetConnectFailSeq();
+            SyncLayoutForOverlay();
+            if (on_wifi_connect_password_)
+                on_wifi_connect_password_(ssid, pw, ch);
+        };
+        cbs.on_start_qr = [this](const std::string& prefill) {
+            if (on_wifi_start_qr_)
+                on_wifi_start_qr_(prefill);
+            auto& wifi = WifiManager::GetInstance();
+            const std::string ap = wifi.IsConfigMode() ? wifi.GetApSsid() : "Podone";
+            const bool can_cancel = !SsidManager::GetInstance().GetSsidList().empty();
+            wifi_ui_.ShowQr(ap, prefill, can_cancel);
+            SyncLayoutForOverlay();
+        };
+        cbs.on_cancel_config = [this]() {
+            if (on_wifi_cancel_config_)
+                on_wifi_cancel_config_();
+        };
+        cbs.on_retry = [this]() {
+            last_fail_seq_ = WifiManager::GetInstance().GetConnectFailSeq();
+            SyncLayoutForOverlay();
+            if (on_wifi_retry_)
+                on_wifi_retry_();
+        };
+        cbs.on_volume_step = [this]() {
+            if (on_volume_step_)
+                on_volume_step_();
+        };
+        cbs.on_brightness_step = [this]() {
+            if (on_brightness_step_)
+                on_brightness_step_();
+        };
+        cbs.on_mute_toggle = [this]() {
+            if (on_mute_toggle_)
+                on_mute_toggle_();
+        };
+        cbs.get_shade_info = [this]() {
+            podone::WifiShadeInfo info;
+            auto& wifi = WifiManager::GetInstance();
+            info.connected = wifi.IsConnected();
+            info.ssid = info.connected ? wifi.GetSsid() : "";
+            info.rssi = info.connected ? wifi.GetRssi() : -100;
+            info.battery_pct = battery_pct_;
+            info.charging = charging_;
+            info.muted = muted_state_;
+            info.volume_pct = get_volume_pct_ ? get_volume_pct_() : 70;
+            info.brightness_pct = get_brightness_pct_ ? get_brightness_pct_() : 100;
+            return info;
+        };
+        wifi_ui_.Setup(lv_screen_active(), screen_.width, std::move(cbs));
     }
 
-    void SwitchPersona(int dir, uint32_t now) {
-        const int count = static_cast<int>(Persona::Count);
-        const int next = (static_cast<int>(persona_) + (dir > 0 ? 1 : count - 1)) % count;
-        persona_ = static_cast<Persona>(next);
-        persona_indicator_until_ = now + 2200;
-        reaction_until_ = 0;
-        crystal_initialized_ = false;
-        {
-            Settings settings("podone", true);
-            settings.SetInt("persona", next);
+    void SyncLayoutForOverlay() {
+        const auto state = Application::GetInstance().GetDeviceState();
+        const bool show_sys =
+            last_role_ == "system" && !last_text_.empty() && IsSystemTextState(state) &&
+            state != kDeviceStateWifiConfiguring;
+        if (wifi_ui_.IsBottomOverlay() || show_sys) {
+            if (layout_ != Layout::Small) {
+                ApplyLayout(Layout::Small);
+            }
+        } else {
+            if (layout_ != Layout::Large) {
+                ApplyLayout(Layout::Large);
+            }
         }
-        ESP_LOGI(kTag, "Persona switched -> %d", next);
-        InvalidateArea({0, 0, screen_.width - 1, screen_.width - 1});
     }
 
-    void UpdateCrystalBuffer(uint32_t now, DeviceState dev_state, bool voice_playing, bool dimmed) {
-        if (!crystal_buf_)
-            return;
-        using namespace podone::crystal_assets;
-        const bool touch_glow =
-            !dimmed && (static_cast<int32_t>(crystal_touch_until_ - now) > 0);
-        const bool use_speak_player =
-            !dimmed && (voice_playing || touch_glow ||
-                        ((dev_state == kDeviceStateSpeaking || dev_state == kDeviceStateNotifying) &&
-                         turn_audio_started_));
-        podone::CrystalGifPlayer* player =
-            use_speak_player ? &speak_gif_player_ : &idle_gif_player_;
-        const uint8_t* target_data = use_speak_player ? kSpeakGif : kIdleGif;
-        const size_t target_size = use_speak_player ? sizeof(kSpeakGif) : sizeof(kIdleGif);
+    void SyncWifiUi(uint32_t now, DeviceState dev_state, bool dimmed) {
+        using View = podone::PodoneWifiUi::View;
+        auto& wifi = WifiManager::GetInstance();
+        const bool in_cfg =
+            (dev_state == kDeviceStateWifiConfiguring) || wifi.IsConfigMode();
 
-        if (!crystal_initialized_ || active_player_ != player ||
-            player->is_dimmed() != dimmed) {
-            if (player->Open(target_data, target_size, crystal_buf_, dimmed, now)) {
-                active_player_ = player;
-                crystal_initialized_ = true;
-                InvalidateArea({0, 0, screen_.width - 1, screen_.width - 1});
+        if (in_cfg) {
+            const bool can_cancel = !SsidManager::GetInstance().GetSsidList().empty();
+            if (wifi_ui_.CurrentView() != View::Qr) {
+                quick_ring_open_ = false;
+                wifi_ui_.ShowQr(wifi.GetApSsid(), wifi.GetPrefillSsid(), can_cancel);
+                SyncLayoutForOverlay();
+            } else if (now - last_qr_poll_ >= 250) {
+                last_qr_poll_ = now;
+                wifi_ui_.UpdateQrState(wifi.GetApSsid(), wifi.GetApClientCount(), can_cancel);
+            }
+            prev_config_mode_ = true;
+            return;
+        }
+
+        if (prev_config_mode_) {
+            prev_config_mode_ = false;
+            if (wifi_ui_.CurrentView() == View::Qr) {
+                const auto& saved = SsidManager::GetInstance().GetSsidList();
+                const std::string target = !wifi_ui_.TargetSsid().empty()
+                                               ? wifi_ui_.TargetSsid()
+                                               : (!saved.empty() ? saved[0].ssid : "Wi-Fi");
+                last_fail_seq_ = wifi.GetConnectFailSeq();
+                wifi_ui_.ShowConnecting(target);
+                SyncLayoutForOverlay();
+            }
+        }
+
+        if (wifi_ui_.CurrentView() == View::Connecting) {
+            if (wifi.IsConnected()) {
+                const std::string cur = wifi.GetSsid();
+                if (wifi_ui_.TargetSsid().empty() || wifi_ui_.TargetSsid() == "Wi-Fi" ||
+                    cur == wifi_ui_.TargetSsid()) {
+                    wifi_ui_.ShowSuccess(cur.empty() ? wifi_ui_.TargetSsid() : cur);
+                    wifi_success_until_ = now + 1800;
+                    offline_since_ = 0;
+                    offline_dismissed_ = false;
+                    SyncLayoutForOverlay();
+                }
+            } else if (wifi.GetConnectFailSeq() != last_fail_seq_) {
+                last_fail_seq_ = wifi.GetConnectFailSeq();
+                const std::string failed = wifi.GetLastFailedSsid();
+                wifi_ui_.ShowError(failed.empty() ? wifi_ui_.TargetSsid() : failed);
+                SyncLayoutForOverlay();
             }
             return;
         }
 
-        lv_area_t dirty{};
-        // When using speak_gif_player_, ONLY step lip-moving frames while actual voice audio is playing;
-        // during silent pauses or touch glow, hold Frame 0 (golden eyes lit, lips closed).
-        const bool stepped =
-            (use_speak_player && !voice_playing) ? player->ResetToFrame0(now, &dirty)
-                                                 : player->Step(now, &dirty);
-        if (stepped) {
-            const int32_t y_shift = (layout_ == Layout::Small) ? -56 : 0;
-            dirty.y1 += y_shift;
-            dirty.y2 += y_shift;
-            InvalidateArea(dirty);
+        if (wifi_ui_.CurrentView() == View::Success) {
+            if (static_cast<int32_t>(now - wifi_success_until_) >= 0) {
+                wifi_ui_.Close();
+                SyncLayoutForOverlay();
+            }
+            return;
+        }
+
+        if (wifi_ui_.CurrentView() == View::Shade && now - last_qr_poll_ >= 800) {
+            last_qr_poll_ = now;
+            wifi_ui_.RefreshShade();
+        }
+
+        // Offline recovery pill when disconnected in Idle for >= 4s
+        if (wifi_state_ == WifiState::Offline && !dimmed && dev_state == kDeviceStateIdle &&
+            !IsSystemTextState(dev_state)) {
+            if (offline_since_ == 0) {
+                offline_since_ = now;
+            }
+            if (!offline_dismissed_ && wifi_ui_.CurrentView() == View::None &&
+                !quick_ring_open_ && now - offline_since_ >= 4000) {
+                wifi_ui_.ShowOfflineBar();
+                SyncLayoutForOverlay();
+            }
+        } else {
+            offline_since_ = 0;
+            if (wifi_state_ != WifiState::Offline) {
+                offline_dismissed_ = false;
+                if (wifi_ui_.CurrentView() == View::OfflineBar) {
+                    wifi_ui_.Close();
+                    SyncLayoutForOverlay();
+                }
+            }
         }
     }
 
@@ -621,15 +777,17 @@ private:
         lv_obj_align(bottom_bar_, LV_ALIGN_TOP_MID, 0, screen_.text_y_small);
     }
 
-    // Only show system text during Wi-Fi provisioning, activation, OTA, or fatal errors.
+    // Only show system text during activation, OTA, or fatal errors.
+    // Wi-Fi configuration uses PodoneWifiUi's dedicated QR provisioning overlay instead.
     void ShowChat() {
         const auto state = Application::GetInstance().GetDeviceState();
         const bool show_sys =
-            last_role_ == "system" && !last_text_.empty() && IsSystemTextState(state);
+            last_role_ == "system" && !last_text_.empty() && IsSystemTextState(state) &&
+            state != kDeviceStateWifiConfiguring;
         if (!show_sys) {
             SpiLcdDisplay::SetChatMessage("system", "");
             lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
-            ApplyLayout(Layout::Large);
+            SyncLayoutForOverlay();
             return;
         }
         SpiLcdDisplay::SetChatMessage("system", last_text_.c_str());
@@ -719,16 +877,15 @@ private:
             return;
         }
         if (pt.y < 82) {
-            hud_peek_until_ = now + 2800;
+            quick_ring_open_ = false;
+            wifi_ui_.OpenShade();
+            SyncLayoutForOverlay();
             return;
         }
         if (pt.y > 308) {
-            if (!IsSystemTextState(Application::GetInstance().GetDeviceState()) && on_chat_toggle_)
+            if (!IsSystemTextState(Application::GetInstance().GetDeviceState()) &&
+                !wifi_ui_.IsOpen() && on_chat_toggle_)
                 on_chat_toggle_();
-            return;
-        }
-        if (persona_ == Persona::Crystal) {
-            crystal_touch_until_ = now + 2200;
             return;
         }
         if (pt.y < 168) {
@@ -786,6 +943,30 @@ private:
         if (down)
             lv_indev_get_point(touch_, &touch_point_);
 
+        // Yield touch directly to LVGL widgets while full-screen Wi-Fi UI is open
+        if (wifi_ui_.IsFullScreen()) {
+            if (down && !pressed_ && on_touch_) {
+                on_touch_();
+            }
+            pressed_ = down;
+            pending_tap_ = 0;
+            committed_ = true;
+            gesture_ = Gesture::None;
+            return;
+        }
+
+        // Yield bottom-half touches to LVGL buttons during OfflineBar / Connecting / Error overlays
+        if (wifi_ui_.IsBottomOverlay() && down && !pressed_ && touch_point_.y >= 245) {
+            if (on_touch_) {
+                on_touch_();
+            }
+            pressed_ = true;
+            pending_tap_ = 0;
+            committed_ = true;
+            gesture_ = Gesture::None;
+            return;
+        }
+
         if (down && !pressed_) {
             pressed_ = true;
             committed_ = false;
@@ -815,7 +996,6 @@ private:
             if (pressed_ && !committed_ && gesture_ == Gesture::None && !quick_ring_open_) {
                 if (pending_tap_) {
                     pending_tap_ = 0;
-                    crystal_touch_until_ = now + 2200;
                     React(eyes::Mood::Surprised, now, 1800);
                 } else {
                     pending_tap_ = std::max<uint32_t>(now, 1);
@@ -832,17 +1012,18 @@ private:
         const int dx = touch_point_.x - press_point_.x;
         const int dy = touch_point_.y - press_point_.y;
         if (gesture_ == Gesture::None && std::max(std::abs(dx), std::abs(dy)) >= kLockPx) {
-            if (persona_ == Persona::Classic && now - press_time_ >= kFollowAfterMs)
+            if (now - press_time_ >= kFollowAfterMs)
                 gesture_ = Gesture::Follow;
             else
                 gesture_ = std::abs(dx) >= std::abs(dy) ? Gesture::Horizontal : Gesture::Vertical;
         }
         if (gesture_ == Gesture::Horizontal && std::abs(dx) >= kSwipePx) {
-            SwitchPersona(dx < 0 ? 1 : -1, now);
             committed_ = true;
         } else if (gesture_ == Gesture::Vertical && std::abs(dy) >= kSwipePx) {
             if (press_point_.y < 100 && dy > 0) {
-                hud_peek_until_ = now + 3000;
+                quick_ring_open_ = false;
+                wifi_ui_.OpenShade();
+                SyncLayoutForOverlay();
             } else if (dy > 0) {
                 if (on_sleep_request_)
                     on_sleep_request_(true);
@@ -871,10 +1052,8 @@ private:
     float BlinkFactor(uint32_t now, eyes::Mood mood) {
         using eyes::Mood;
         static constexpr uint32_t kClose = 70, kHold = 30, kOpen = 140;
-        const bool allowed = (persona_ == Persona::Crystal)
-                                 ? (mood != Mood::Sleepy)
-                                 : (mood != Mood::Happy && mood != Mood::Sleepy &&
-                                    mood != Mood::Dizzy && mood != Mood::Surprised);
+        const bool allowed = (mood != Mood::Happy && mood != Mood::Sleepy &&
+                              mood != Mood::Dizzy && mood != Mood::Surprised);
         if (!blinking_) {
             if (static_cast<int32_t>(now - next_blink_) < 0 || !allowed)
                 return 1.0f;
@@ -1086,53 +1265,35 @@ private:
             return;
         const int32_t cx = ox + CenterX(), cy = oy + CenterY();
         const float t = vis_.anim_tick * 0.06f;
-        const bool is_crystal = (vis_.persona == Persona::Crystal);
 
         if (vis_.sleeping) {
             const uint8_t opa = static_cast<uint8_t>(45 + 55 * (0.5f + 0.5f * std::sin(t * 1.3f)));
-            DrawPill(layer, cx, oy + 444, 8, 8, is_crystal ? Hex(0xfbbf24) : Hex(0x94a3b8), opa);
+            DrawPill(layer, cx, oy + 444, 8, 8, Hex(0x94a3b8), opa);
             return;
         }
         if (vis_.dev_state == kDeviceStateListening) {
             const float pulse = std::max(vis_.mouth_amp, 0.5f + 0.5f * std::sin(t * 4.2f));
             const int32_t w = 4 + static_cast<int32_t>(3 * pulse);
             const uint8_t opa = static_cast<uint8_t>(110 + 125 * pulse);
-            DrawArc(layer, cx, cy, 224, w, 0, 360, is_crystal ? Hex(0xfbbf24) : Hex(0x38bdf8), opa);
+            DrawArc(layer, cx, cy, 224, w, 0, 360, Hex(0x38bdf8), opa);
         } else if (vis_.dev_state == kDeviceStateConnecting ||
                    ((vis_.dev_state == kDeviceStateSpeaking ||
                      vis_.dev_state == kDeviceStateNotifying) &&
                     !vis_.turn_audio_started)) {
-            const lv_color_t c_main = is_crystal ? Hex(0xfbbf24) : Hex(0xa78bfa);
-            const lv_color_t c_sub = is_crystal ? Hex(0x94a3b8) : Hex(0xa78bfa);
-            DrawArc(layer, cx, cy, 224, 4, 0, 360, c_sub, 48);
+            DrawArc(layer, cx, cy, 224, 4, 0, 360, Hex(0xa78bfa), 48);
             const int32_t a = static_cast<int32_t>(t * 165.0f) % 360;
-            DrawArc(layer, cx, cy, 224, 6, a, a + 105, c_main, 235);
-            DrawArc(layer, cx, cy, 224, 6, (a + 180) % 360, (a + 245) % 360, c_sub, 210);
+            DrawArc(layer, cx, cy, 224, 6, a, a + 105, Hex(0xa78bfa), 235);
+            DrawArc(layer, cx, cy, 224, 6, (a + 180) % 360, (a + 245) % 360, Hex(0xa78bfa), 210);
         } else if (vis_.dev_state == kDeviceStateSpeaking ||
                    vis_.dev_state == kDeviceStateNotifying) {
             const float amp = vis_.voice_playing ? (0.35f + 0.65f * vis_.mouth_amp) : 0.2f;
             const int32_t w = 4 + static_cast<int32_t>(3 * amp);
             const uint8_t opa = static_cast<uint8_t>(85 + 115 * amp);
-            const lv_color_t col = is_crystal ? Hex(0xfbbf24) : Hex(0x34d399);
-            DrawArc(layer, cx, cy, 224, w, 28, 152, col, opa);
-            DrawArc(layer, cx, cy, 224, w, 208, 332, col, opa);
+            DrawArc(layer, cx, cy, 224, w, 28, 152, Hex(0x34d399), opa);
+            DrawArc(layer, cx, cy, 224, w, 208, 332, Hex(0x34d399), opa);
         } else if (vis_.dev_state == kDeviceStateFatalError) {
             const uint8_t opa = static_cast<uint8_t>(100 + 135 * std::fabs(std::sin(t * 3.0f)));
             DrawArc(layer, cx, cy, 224, 5, 225, 315, Hex(0xf87171), opa);
-        }
-    }
-
-    void DrawPersonaIndicator(lv_layer_t* layer, int32_t ox, int32_t oy) const {
-        if (!vis_.indicator_on || vis_.show_system_text)
-            return;
-        const int32_t cx = ox + CenterX();
-        const int32_t iy = oy + 434;
-        for (int i = 0; i < static_cast<int>(Persona::Count); ++i) {
-            const bool active = (static_cast<int>(vis_.persona) == i);
-            const lv_color_t col =
-                active ? (i == 1 ? Hex(0xfbbf24) : Hex(0x38bdf8)) : Hex(0x475569);
-            DrawPill(layer, cx + (i == 0 ? -10 : 10), iy, active ? 10 : 6, 6, col,
-                     active ? 240 : 140);
         }
     }
 
@@ -1369,28 +1530,14 @@ private:
         lv_obj_get_coords(canvas_, &origin);
         const int32_t ox = origin.x1, oy = origin.y1;
 
-        if (vis_.persona == Persona::Crystal && crystal_buf_) {
-            lv_draw_image_dsc_t img_dsc;
-            lv_draw_image_dsc_init(&img_dsc);
-            img_dsc.src = &crystal_img_dsc_;
-            const int32_t y_shift = vis_.show_system_text ? -56 : 0;
-            const lv_area_t area = {
-                ox, oy + y_shift,
-                ox + podone::crystal_assets::kWidth - 1,
-                oy + y_shift + podone::crystal_assets::kHeight - 1};
-            lv_draw_image(layer, &img_dsc, &area);
-            DrawOuterHalo(layer, ox, oy);
-        } else {
-            DrawOuterHalo(layer, ox, oy);
-            for (const auto& g : geom_) {
-                if (ClipIntersects(layer, g.box, ox, oy))
-                    DrawEye(layer, g, ox, oy);
-            }
-            DrawBlushAndMouth(layer, ox, oy);
+        DrawOuterHalo(layer, ox, oy);
+        for (const auto& g : geom_) {
+            if (ClipIntersects(layer, g.box, ox, oy))
+                DrawEye(layer, g, ox, oy);
         }
+        DrawBlushAndMouth(layer, ox, oy);
         DrawTopTelemetry(layer, ox, oy);
         DrawBottomCharging(layer, ox, oy);
-        DrawPersonaIndicator(layer, ox, oy);
         DrawQuickRing(layer, ox, oy);
 
         const int64_t spent = esp_timer_get_time() - start;
@@ -1458,7 +1605,11 @@ private:
         max_gap_ms_ = std::max(max_gap_ms_, gap);
 
         PollTouch(now);
-        if (sleep_mode_.load(std::memory_order_relaxed)) return;
+        const bool dimmed = sleep_mode_.load(std::memory_order_relaxed);
+        const auto dev_state = Application::GetInstance().GetDeviceState();
+        SyncWifiUi(now, dev_state, dimmed);
+        if (dimmed || wifi_ui_.IsFullScreen())
+            return;
 
         // Smooth audio envelopes (fast attack, smooth decay) with staleness guard
         const float raw_in = in_level_.load(std::memory_order_relaxed);
@@ -1470,7 +1621,6 @@ private:
         if (!out_fresh && smooth_out_ < 0.02f)
             smooth_out_ = 0.0f;
 
-        const auto dev_state = Application::GetInstance().GetDeviceState();
         const bool in_speak_state =
             (dev_state == kDeviceStateSpeaking || dev_state == kDeviceStateNotifying);
         if (!in_speak_state) {
@@ -1481,7 +1631,14 @@ private:
         const bool voice_playing = in_speak_state && (smooth_out_ > 0.02f);
 
         auto mood = CurrentMood(now);
-        if (in_speak_state && !turn_audio_started_ && !has_llm_mood_) {
+        if (wifi_ui_.CurrentView() == podone::PodoneWifiUi::View::Connecting) {
+            mood = eyes::Mood::Thinking;
+        } else if (wifi_ui_.CurrentView() == podone::PodoneWifiUi::View::Success) {
+            mood = eyes::Mood::Happy;
+        } else if (wifi_ui_.CurrentView() == podone::PodoneWifiUi::View::Error ||
+                   wifi_ui_.CurrentView() == podone::PodoneWifiUi::View::OfflineBar) {
+            mood = eyes::Mood::Sad;
+        } else if (in_speak_state && !turn_audio_started_ && !has_llm_mood_) {
             mood = eyes::Mood::Thinking;
         } else if (in_speak_state && turn_audio_started_ && !voice_playing &&
                    mood == eyes::Mood::Speaking) {
@@ -1506,30 +1663,24 @@ private:
         quick_ring_anim_ += ((quick_ring_open_ ? 1.0f : 0.0f) - quick_ring_anim_) * eyes::Ease(dt, 18);
 
         const float half = eyes::kHomeX * spec.scale;
-        const bool dimmed = sleep_mode_.load(std::memory_order_relaxed);
 
-        if (persona_ == Persona::Crystal && crystal_buf_) {
-            UpdateCrystalBuffer(now, dev_state, voice_playing, dimmed);
-        } else {
-            const float blink_l =
-                (wink_side_ == 0 && static_cast<int32_t>(wink_until_ - now) > 0) ? 0.08f : blink;
-            const float blink_r =
-                (wink_side_ == 1 && static_cast<int32_t>(wink_until_ - now) > 0) ? 0.08f : blink;
-            const EyeGeom next[2] = {
-                ComputeEye(face_.left, CenterX() - half, spec.center_y, spec.scale, blink_l, now, 0,
-                           dimmed),
-                ComputeEye(face_.right, CenterX() + half, spec.center_y, spec.scale, blink_r, now,
-                           1, dimmed)};
-            for (int i = 0; i < 2; ++i) {
-                if (!(next[i] == geom_[i])) {
-                    Invalidate(geom_[i].box, next[i].box);
-                    geom_[i] = next[i];
-                }
+        const float blink_l =
+            (wink_side_ == 0 && static_cast<int32_t>(wink_until_ - now) > 0) ? 0.08f : blink;
+        const float blink_r =
+            (wink_side_ == 1 && static_cast<int32_t>(wink_until_ - now) > 0) ? 0.08f : blink;
+        const EyeGeom next[2] = {
+            ComputeEye(face_.left, CenterX() - half, spec.center_y, spec.scale, blink_l, now, 0,
+                       dimmed),
+            ComputeEye(face_.right, CenterX() + half, spec.center_y, spec.scale, blink_r, now,
+                       1, dimmed)};
+        for (int i = 0; i < 2; ++i) {
+            if (!(next[i] == geom_[i])) {
+                Invalidate(geom_[i].box, next[i].box);
+                geom_[i] = next[i];
             }
         }
 
         // Update visual state and invalidate only affected regions
-        vis_.persona = persona_;
         vis_.dev_state = dev_state;
         vis_.mood = mood;
         vis_.wifi = wifi_state_;
@@ -1538,7 +1689,6 @@ private:
         vis_.muted = muted_state_;
         vis_.sleeping = dimmed;
         vis_.show_system_text = (layout_ == Layout::Small);
-        vis_.indicator_on = (static_cast<int32_t>(persona_indicator_until_ - now) > 0);
         vis_.turn_audio_started = turn_audio_started_;
         vis_.voice_playing = voice_playing;
         vis_.hud_opa = static_cast<uint8_t>(std::lround(hud_alpha_ * 255.0f));
@@ -1548,43 +1698,34 @@ private:
         vis_.mouth_tick = now / 20;
         vis_.quick_ring_opa = static_cast<uint8_t>(std::lround(quick_ring_anim_ * 255.0f));
 
-        if (vis_.persona != prev_vis_.persona) {
-            InvalidateArea({0, 0, screen_.width - 1, screen_.width - 1});
-        }
-        if (vis_.indicator_on != prev_vis_.indicator_on) {
-            InvalidateArea({CenterX() - 24, 426, CenterX() + 24, 444});
-        }
-
         // 1. Quick ring full-overlay invalidation only while visible/animating
         if (vis_.quick_ring_opa != prev_vis_.quick_ring_opa ||
             (vis_.quick_ring_opa > 0 && vis_.muted != prev_vis_.muted)) {
             InvalidateArea({0, 0, screen_.width - 1, screen_.width - 1});
         }
 
-        if (vis_.persona == Persona::Classic) {
-            // 2. Blush patches
-            if (vis_.blush_opa != prev_vis_.blush_opa) {
-                InvalidateArea({CenterX() - 150, 276, CenterX() - 98, 308});
-                InvalidateArea({CenterX() + 98, 276, CenterX() + 150, 308});
-            }
+        // 2. Blush patches
+        if (vis_.blush_opa != prev_vis_.blush_opa) {
+            InvalidateArea({CenterX() - 150, 276, CenterX() - 98, 308});
+            InvalidateArea({CenterX() + 98, 276, CenterX() + 150, 308});
+        }
 
-            // 3. Voice mouth region (50Hz only while active)
-            const bool mouth_active =
-                !vis_.show_system_text &&
-                (dev_state == kDeviceStateListening || dev_state == kDeviceStateSpeaking ||
-                 dev_state == kDeviceStateNotifying || dev_state == kDeviceStateConnecting ||
-                 mood == eyes::Mood::Happy || mood == eyes::Mood::Excited);
-            const lv_area_t mouth_box =
-                mouth_active ? lv_area_t{CenterX() - 80, 330, CenterX() + 80, 392}
-                             : lv_area_t{0, 0, -1, -1};
-            const bool mouth_anim =
-                dev_state == kDeviceStateListening || dev_state == kDeviceStateSpeaking ||
-                dev_state == kDeviceStateNotifying || dev_state == kDeviceStateConnecting;
-            if (mouth_anim || memcmp(&mouth_box, &prev_mouth_box_, sizeof(mouth_box)) != 0 ||
-                vis_.mood != prev_vis_.mood) {
-                Invalidate(prev_mouth_box_, mouth_box);
-                prev_mouth_box_ = mouth_box;
-            }
+        // 3. Voice mouth region (50Hz only while active)
+        const bool mouth_active =
+            !vis_.show_system_text &&
+            (dev_state == kDeviceStateListening || dev_state == kDeviceStateSpeaking ||
+             dev_state == kDeviceStateNotifying || dev_state == kDeviceStateConnecting ||
+             mood == eyes::Mood::Happy || mood == eyes::Mood::Excited);
+        const lv_area_t mouth_box =
+            mouth_active ? lv_area_t{CenterX() - 80, 330, CenterX() + 80, 392}
+                         : lv_area_t{0, 0, -1, -1};
+        const bool mouth_anim =
+            dev_state == kDeviceStateListening || dev_state == kDeviceStateSpeaking ||
+            dev_state == kDeviceStateNotifying || dev_state == kDeviceStateConnecting;
+        if (mouth_anim || memcmp(&mouth_box, &prev_mouth_box_, sizeof(mouth_box)) != 0 ||
+            vis_.mood != prev_vis_.mood) {
+            Invalidate(prev_mouth_box_, mouth_box);
+            prev_mouth_box_ = mouth_box;
         }
 
         // 4. Outer halo + top/bottom telemetry (~16Hz when animated, 0 cost when Idle)
@@ -1593,8 +1734,7 @@ private:
         const bool top_active =
             vis_.hud_opa > 6 || vis_.wifi != WifiState::Strong || vis_.charging ||
             vis_.battery_pct <= 20 || vis_.muted || dev_state == kDeviceStateListening;
-        const bool halo_anim_bands = (vis_.persona == Persona::Classic) && halo_active &&
-                                     (vis_.anim_tick != prev_vis_.anim_tick);
+        const bool halo_anim_bands = halo_active && (vis_.anim_tick != prev_vis_.anim_tick);
         const bool halo_changed =
             (vis_.dev_state != prev_vis_.dev_state) ||
             (vis_.turn_audio_started != prev_vis_.turn_audio_started) ||

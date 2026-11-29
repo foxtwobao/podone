@@ -1,0 +1,48 @@
+diff --git a/main/boards/common/wifi_board.cc b/main/boards/common/wifi_board.cc
+index 1c48fad..da60dcc 100644
+--- a/main/boards/common/wifi_board.cc
++++ b/main/boards/common/wifi_board.cc
+@@ -54,7 +54,7 @@ void WifiBoard::StartNetwork() {
+ 
+     // Initialize WiFi manager
+     WifiManagerConfig config;
+-    config.ssid_prefix = "Xiaozhi";
++    config.ssid_prefix = "Podone";
+     config.language = Lang::CODE;
+     config.show_ota_config = true;
+     config.show_sleep_config = true;
+@@ -90,6 +90,9 @@ void WifiBoard::StartNetwork() {
+             case WifiEvent::ConfigModeExit:
+                 OnNetworkEvent(NetworkEvent::WifiConfigModeExit);
+                 break;
++            case WifiEvent::ConnectFailed:
++                ESP_LOGW(TAG, "WiFi connect failed: %s", data.c_str());
++                break;
+         }
+     });
+ 
+@@ -200,7 +203,8 @@ void WifiBoard::EnterWifiConfigMode() {
+     auto state = app.GetDeviceState();
+ 
+     if (state == kDeviceStateSpeaking || state == kDeviceStateNotifying ||
+-        state == kDeviceStateListening || state == kDeviceStateIdle) {
++        state == kDeviceStateListening || state == kDeviceStateIdle ||
++        state == kDeviceStateConnecting || state == kDeviceStateActivating) {
+         // Reset protocol (close audio channel, reset protocol)
+         Application::GetInstance().ResetProtocol();
+ 
+diff --git a/main/idf_component.yml b/main/idf_component.yml
+index 3067d6a..c07a906 100644
+--- a/main/idf_component.yml
++++ b/main/idf_component.yml
+@@ -24,7 +24,9 @@ dependencies:
+   waveshare/custom_io_expander_ch32v003: ^2.0.0
+   espressif/esp_lcd_panel_io_additions: ^1.0.1~1
+   78/esp_lcd_nv3023: ==1.0.1
+-  78/esp-wifi-connect: ~3.3.3
++  78/esp-wifi-connect:
++    version: ~3.3.3
++    override_path: "../../../components/esp-wifi-connect"
+   # Stay below the P4 rev>=3.0 CMake gate until rev-1.x boards are retired.
+   espressif/esp_audio_effects: ~1.3.0
+   espressif/esp_audio_codec: ~2.5.0

@@ -29,6 +29,8 @@
 
 #include "eye_display.h"
 #include "qmi8658_motion.h"
+#include <ssid_manager.h>
+#include <wifi_manager.h>
 
 #include <algorithm>
 #include <atomic>
@@ -264,6 +266,10 @@ private:
 
     void InitializeButtons() {
         boot_button_.OnClick([this]() {
+            power_save_timer_->WakeUp();
+            if (display_->DismissWifiUi()) {
+                return;
+            }
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
                 EnterWifiConfigMode();
@@ -274,6 +280,7 @@ private:
         // 长按呼出/关闭纯图标环形快捷盘。
         boot_button_.OnLongPress([this]() {
             power_save_timer_->WakeUp();
+            display_->DismissWifiUi();
             display_->ToggleQuickRing();
         });
 
@@ -400,6 +407,59 @@ private:
                 display_->SetPowerSaveMode(false);
                 backlight_->RestoreBrightness();
             }
+        });
+        display_->SetShadeGetters(
+            [this]() {
+                auto codec = GetAudioCodec();
+                return codec ? codec->output_volume() : saved_volume_;
+            },
+            [this]() {
+                return backlight_ ? static_cast<int>(backlight_->brightness()) : 100;
+            });
+        display_->OnWifiScanRequest([this]() {
+            Application::GetInstance().Schedule([this]() {
+                WifiManager::GetInstance().RequestScan([this](const std::vector<WifiScanEntry>& entries) {
+                    display_->SetWifiScanResults(entries);
+                });
+            });
+        });
+        display_->OnWifiSelectSaved([](const std::string& ssid) {
+            Application::GetInstance().Schedule([ssid]() {
+                WifiManager::GetInstance().ConnectSavedSsid(ssid);
+            });
+        });
+        display_->OnWifiConnectOpen([](const std::string& ssid, uint8_t channel) {
+            Application::GetInstance().Schedule([ssid, channel]() {
+                WifiManager::GetInstance().ConnectNewSsid(ssid, "", channel);
+            });
+        });
+        display_->OnWifiConnectPassword(
+            [](const std::string& ssid, const std::string& password, uint8_t channel) {
+                Application::GetInstance().Schedule([ssid, password, channel]() {
+                    WifiManager::GetInstance().ConnectNewSsid(ssid, password, channel);
+                });
+            });
+        display_->OnWifiStartQrConfig([this](const std::string& prefill_ssid) {
+            Application::GetInstance().Schedule([this, prefill_ssid]() {
+                WifiManager::GetInstance().SetPrefillSsid(prefill_ssid);
+                EnterWifiConfigMode();
+            });
+        });
+        display_->OnWifiCancelConfig([]() {
+            xTaskCreate(
+                [](void*) {
+                    WifiManager::GetInstance().SetPrefillSsid("");
+                    if (WifiManager::GetInstance().IsConfigMode()) {
+                        WifiManager::GetInstance().StopConfigAp();
+                    }
+                    vTaskDelete(nullptr);
+                },
+                "wifi_cfg_cancel", 4096, nullptr, 3, nullptr);
+        });
+        display_->OnWifiRetry([]() {
+            Application::GetInstance().Schedule([]() {
+                WifiManager::GetInstance().ReconnectNow();
+            });
         });
     }
 

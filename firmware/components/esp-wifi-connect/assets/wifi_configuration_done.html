@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PodOne 已连接</title>
+<style>
+  :root {
+    --bg: #f1f5f9;
+    --card: #ffffff;
+    --border: #e2e8f0;
+    --text: #0f172a;
+    --muted: #64748b;
+    --ok: #10b981;
+    --ok-soft: rgba(16, 185, 129, 0.14);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #050810;
+      --card: #111827;
+      --border: #1f2937;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --ok: #34d399;
+      --ok-soft: rgba(52, 211, 153, 0.16);
+    }
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  }
+  .card {
+    width: 100%;
+    max-width: 350px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 24px;
+    padding: 36px 26px;
+    text-align: center;
+  }
+  .orb {
+    width: 84px;
+    height: 84px;
+    border-radius: 50%;
+    margin: 0 auto 20px;
+    background: #020617;
+    border: 2.5px solid var(--ok);
+    box-shadow: 0 0 28px var(--ok-soft);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+  }
+  .happy-eye {
+    width: 18px;
+    height: 10px;
+    border: 3.5px solid #f8fafc;
+    border-bottom: 0;
+    border-radius: 20px 20px 0 0;
+  }
+  h1 { font-size: 21px; font-weight: 700; margin-bottom: 8px; }
+  p { font-size: 14px; color: var(--muted); line-height: 1.55; }
+  .ssid {
+    display: inline-block;
+    margin-top: 14px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: var(--ok-soft);
+    color: var(--ok);
+    font-size: 13px;
+    font-weight: 600;
+  }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="orb"><div class="happy-eye"></div><div class="happy-eye"></div></div>
+    <h1 id="title">Wi-Fi 配置成功</h1>
+    <p id="desc">PodOne 正在切换到新网络，你可以关闭此页面了。</p>
+    <div class="ssid" id="ssidBadge" style="display:none;"></div>
+  </div>
+<script>
+"use strict";
+const p = new URLSearchParams(location.search);
+const isEn = (p.get("lang") || "").toLowerCase().startsWith("en");
+if (isEn) {
+  document.getElementById("title").textContent = "Wi-Fi Connected";
+  document.getElementById("desc").textContent = "PodOne is connecting to your network. You may close this page.";
+}
+const ssid = p.get("ssid");
+if (ssid) {
+  const b = document.getElementById("ssidBadge");
+  b.textContent = ssid;
+  b.style.display = "inline-block";
+}
+fetch("/exit", { method: "POST" }).catch(() => {});
+</script>
+</body>
+</html>
