@@ -99,6 +99,8 @@ class BotoneVisionHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent["url"], "https://tokenone.example/v1/chat/completions")
         self.assertEqual(sent["headers"], {"Authorization": "Bearer sk-personal-key"})
         self.assertEqual(sent["json"]["model"], "deepseek-flash")
+        self.assertNotIn("max_tokens", sent["json"])
+        self.assertNotIn("max_completion_tokens", sent["json"])
         content = sent["json"]["messages"][0]["content"]
         self.assertEqual(content[0], {"type": "text", "text": "桌上是什么"})
         self.assertTrue(content[1]["image_url"]["url"].startswith("data:image/jpeg;base64,"))
@@ -141,8 +143,21 @@ class BotoneVisionHandlerTests(unittest.IsolatedAsyncioTestCase):
             resp = await self._post_photo("看看")
             body = await resp.json()
             self.assertFalse(body["success"])
-            self.assertEqual(body["message"], "模型账户的额度用完了。")
+            self.assertEqual(body["message"], "照片已收到，但识图失败。模型账户的额度用完了。")
             self.assertEqual(calls, ["Bearer sk-personal-key", "Bearer sk-fresh"])
+
+    async def test_reports_uploaded_photo_when_reasoning_exhausts_output_budget(self):
+        async def fake_post(url, headers=None, json=None):
+            return httpx.Response(200, json={"choices": [{
+                "finish_reason": "length",
+                "message": {"content": "", "reasoning_content": "internal reasoning"},
+            }]})
+
+        with patch("core.providers.llm.botone.vision.httpx.AsyncClient.post", side_effect=fake_post):
+            body = await (await self._post_photo("看看")).json()
+        self.assertFalse(body["success"])
+        self.assertIn("照片已收到", body["message"])
+        self.assertIn("回答长度", body["message"])
 
     async def test_blocks_web_test_client_auth_bypass_in_botone_mode(self):
         resp = await self._post_photo(

@@ -4,7 +4,6 @@ import httpx
 from .client import BotoneError, trusted_url
 
 VISION_TIMEOUT_SECONDS = 30
-VISION_MAX_TOKENS = 512
 
 
 def detect_image_mime(image_data: bytes) -> str:
@@ -71,7 +70,6 @@ async def explain_image(
                 ],
             }
         ],
-        "max_tokens": VISION_MAX_TOKENS,
     }
 
     try:
@@ -108,5 +106,9 @@ async def explain_image(
 
     answer = _extract_content(data)
     if not answer:
-        raise BotoneError("unavailable")
+        choices = data.get("choices") if isinstance(data, dict) else None
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        if isinstance(choice, dict) and choice.get("finish_reason") == "length":
+            raise BotoneError("vision_output_limit")
+        raise BotoneError("vision_empty_answer")
     return answer

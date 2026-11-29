@@ -60,7 +60,7 @@ class VisionHandler(BaseHandler):
 
         session = self._find_peripheral_session(device_id, client_id)
         if session is None:
-            raise ValueError("设备当前未连接，请稍后再试")
+            raise ValueError("照片已收到，但设备连接已断开。")
 
         mime_type = detect_image_mime(image_data)
         had_cached = bool(
@@ -77,7 +77,12 @@ class VisionHandler(BaseHandler):
                     return await explain_image(refreshed, question, image_base64, mime_type=mime_type)
                 raise
         except BotoneError as err:
-            raise ValueError(ERROR_PROMPTS.get(err.code, "视觉识别暂时不可用，请稍后再试")) from err
+            reasons = {
+                "vision_output_limit": "识图模型用完了回答长度，还没有给出画面描述。",
+                "vision_empty_answer": "识图模型没有返回画面描述。",
+            }
+            reason = reasons.get(err.code) or ERROR_PROMPTS.get(err.code, "视觉识别暂时不可用。")
+            raise ValueError("照片已收到，但识图失败。" + reason) from err
 
     def _create_error_response(self, message: str) -> dict:
         """创建统一的错误响应格式"""
