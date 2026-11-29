@@ -13,6 +13,7 @@ describe('format helpers', () => {
 
   it('formats board names and firmware file sizes', () => {
     expect(boardDisplayName('waveshare-1.75c')).toBe('Pod 1.75C 圆屏');
+    expect(boardDisplayName('esp32-s3-cam')).toBe('Pod S3-CAM 视觉版');
     expect(boardDisplayName('custom-board')).toBe('custom-board');
     expect(formatFileSize(1024 * 1024 * 4.5)).toBe('4.50 MB');
     expect(formatFileSize(0)).toBe('-');

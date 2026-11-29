@@ -52,7 +52,7 @@ public class PodVoiceConfigService {
             return Collections.emptyMap();
         }
         Map<String, String> result = new LinkedHashMap<>();
-        for (String field : new String[] { "chatModel", "ttsModel", "ttsVoice" }) {
+        for (String field : new String[] { "chatModel", "visionModel", "ttsModel", "ttsVoice" }) {
             if (parsed.get(field) instanceof String value && StringUtils.isNotBlank(value)) {
                 result.put(field, value.trim());
             }
@@ -204,9 +204,17 @@ public class PodVoiceConfigService {
 
     public void saveVoiceConfig(String chatModel, String ttsModel, String ttsVoice,
             String botoneUrl, List<PodVoiceOption> catalog) {
+        saveVoiceConfig(chatModel, null, ttsModel, ttsVoice, botoneUrl, catalog);
+    }
+
+    public void saveVoiceConfig(String chatModel, String visionModel, String ttsModel, String ttsVoice,
+            String botoneUrl, List<PodVoiceOption> catalog) {
         Map<String, String> models = new LinkedHashMap<>();
         if (StringUtils.isNotBlank(chatModel)) {
             models.put("chatModel", chatModel.trim());
+        }
+        if (StringUtils.isNotBlank(visionModel)) {
+            models.put("visionModel", visionModel.trim());
         }
         if (StringUtils.isNotBlank(ttsModel)) {
             models.put("ttsModel", ttsModel.trim());
@@ -215,7 +223,7 @@ public class PodVoiceConfigService {
             models.put("ttsVoice", ttsVoice.trim());
         }
         upsertParam(VOICE_MODELS_PARAM, JsonUtils.toJsonString(models), "json",
-                "chatModel 和 ttsModel 填 TokenONE 模型 ID，ttsVoice 填所选 TTS 通道支持的音色");
+                "chatModel、visionModel（可选，留空复用 chatModel）和 ttsModel 填 TokenONE 模型 ID，ttsVoice 填所选 TTS 通道支持的音色");
 
         if (catalog != null) {
             List<PodVoiceOption> cleanCatalog = filterAndDedupe(catalog, false);

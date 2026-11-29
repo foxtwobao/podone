@@ -114,6 +114,7 @@ public class PodDeviceController {
         data.put("voiceConfigured", voiceConfigService.isVoiceConfigured(models));
         data.put("voiceConfig", Map.of(
                 "chatModel", StringUtils.defaultString(models.get("chatModel")),
+                "visionModel", StringUtils.defaultString(models.get("visionModel")),
                 "ttsModel", StringUtils.defaultString(models.get("ttsModel")),
                 "defaultVoice", StringUtils.defaultString(models.get("ttsVoice"))));
         data.put("voices", voiceConfigService.getVoiceCatalog(true));

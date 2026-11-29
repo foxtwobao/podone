@@ -21,6 +21,7 @@
 #include <vector>
 
 LV_FONT_DECLARE(font_material_symbols_30_4);
+LV_FONT_DECLARE(lv_font_montserrat_14);
 LV_FONT_DECLARE(lv_font_montserrat_20);
 
 extern "C" {
@@ -84,16 +85,27 @@ public:
         std::function<WifiShadeInfo()> get_shade_info;
     };
 
-    void Setup(lv_obj_t* parent, int screen_size, Callbacks callbacks) {
+    void Setup(lv_obj_t* parent, int screen_size, Callbacks callbacks, bool round = true,
+               bool has_touch = true) {
+        Setup(parent, screen_size, screen_size, std::move(callbacks), round, has_touch);
+    }
+
+    void Setup(lv_obj_t* parent, int screen_w, int screen_h, Callbacks callbacks,
+               bool round = true, bool has_touch = true) {
         parent_ = parent;
-        size_ = screen_size;
+        size_ = screen_w;
+        height_ = screen_h;
+        round_ = round;
+        has_touch_ = has_touch;
         cb_ = std::move(callbacks);
 
-        BuildShade();
+        if (has_touch_) {
+            BuildShade();
+            BuildList();
+            BuildMethod();
+            BuildKeypad();
+        }
         BuildOfflineBar();
-        BuildList();
-        BuildMethod();
-        BuildKeypad();
         BuildQr();
         BuildFeedback();
         HideAll();
@@ -295,11 +307,19 @@ public:
         lv_label_set_text(fb_title_, "正在连接");
         lv_obj_set_style_text_color(fb_title_, Hex(0xf8fafc), 0);
         lv_label_set_text(fb_sub_, ssid.c_str());
-        lv_obj_remove_flag(fb_btn_primary_, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(fb_btn_primary_lbl_, "取消");
-        lv_obj_set_style_bg_color(fb_btn_primary_, Hex(0x1e293b), 0);
-        lv_obj_set_style_text_color(fb_btn_primary_lbl_, Hex(0xe2e8f0), 0);
-        lv_obj_add_flag(fb_btn_secondary_, LV_OBJ_FLAG_HIDDEN);
+        if (fb_btn_primary_) {
+            if (has_touch_) {
+                lv_obj_remove_flag(fb_btn_primary_, LV_OBJ_FLAG_HIDDEN);
+                lv_label_set_text(fb_btn_primary_lbl_, "取消");
+                lv_obj_set_style_bg_color(fb_btn_primary_, Hex(0x1e293b), 0);
+                lv_obj_set_style_text_color(fb_btn_primary_lbl_, Hex(0xe2e8f0), 0);
+            } else {
+                lv_obj_add_flag(fb_btn_primary_, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        if (fb_btn_secondary_) {
+            lv_obj_add_flag(fb_btn_secondary_, LV_OBJ_FLAG_HIDDEN);
+        }
         if (fb_root_) {
             lv_obj_remove_flag(fb_root_, LV_OBJ_FLAG_HIDDEN);
             lv_obj_move_foreground(fb_root_);
@@ -313,8 +333,12 @@ public:
         lv_label_set_text(fb_title_, "已连接");
         lv_obj_set_style_text_color(fb_title_, Hex(0x34d399), 0);
         lv_label_set_text(fb_sub_, ssid.c_str());
-        lv_obj_add_flag(fb_btn_primary_, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(fb_btn_secondary_, LV_OBJ_FLAG_HIDDEN);
+        if (fb_btn_primary_) {
+            lv_obj_add_flag(fb_btn_primary_, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (fb_btn_secondary_) {
+            lv_obj_add_flag(fb_btn_secondary_, LV_OBJ_FLAG_HIDDEN);
+        }
         if (fb_root_) {
             lv_obj_remove_flag(fb_root_, LV_OBJ_FLAG_HIDDEN);
             lv_obj_move_foreground(fb_root_);
@@ -329,13 +353,24 @@ public:
         lv_obj_set_style_text_color(fb_title_, Hex(0xf87171), 0);
         lv_label_set_text(fb_sub_, ssid.c_str());
 
-        lv_obj_remove_flag(fb_btn_primary_, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(fb_btn_primary_lbl_, last_connect_from_keypad_ ? "重输密码" : "重试");
-        lv_obj_set_style_bg_color(fb_btn_primary_, Hex(0x38bdf8), 0);
-        lv_obj_set_style_text_color(fb_btn_primary_lbl_, Hex(0x020617), 0);
-
-        lv_obj_remove_flag(fb_btn_secondary_, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(fb_btn_secondary_lbl_, "换网络");
+        if (fb_btn_primary_) {
+            if (has_touch_) {
+                lv_obj_remove_flag(fb_btn_primary_, LV_OBJ_FLAG_HIDDEN);
+                lv_label_set_text(fb_btn_primary_lbl_, last_connect_from_keypad_ ? "重输密码" : "重试");
+                lv_obj_set_style_bg_color(fb_btn_primary_, Hex(0x38bdf8), 0);
+                lv_obj_set_style_text_color(fb_btn_primary_lbl_, Hex(0x020617), 0);
+            } else {
+                lv_obj_add_flag(fb_btn_primary_, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        if (fb_btn_secondary_) {
+            if (has_touch_) {
+                lv_obj_remove_flag(fb_btn_secondary_, LV_OBJ_FLAG_HIDDEN);
+                lv_label_set_text(fb_btn_secondary_lbl_, "换网络");
+            } else {
+                lv_obj_add_flag(fb_btn_secondary_, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
         if (fb_root_) {
             lv_obj_remove_flag(fb_root_, LV_OBJ_FLAG_HIDDEN);
             lv_obj_move_foreground(fb_root_);
@@ -345,8 +380,13 @@ public:
 private:
     enum class KpPage : uint8_t { Num = 0, Low1, Low2, Low3, Up1, Up2, Up3, Sym1, Sym2 };
 
+    bool Compact() const { return size_ < 320; }
+
     lv_obj_t* parent_ = nullptr;
     int size_ = 466;
+    int height_ = 466;
+    bool round_ = true;
+    bool has_touch_ = true;
     Callbacks cb_;
     View view_ = View::None;
     bool scanning_ = false;
@@ -446,11 +486,11 @@ private:
     lv_obj_t* MakeFullCircleContainer() {
         lv_obj_t* root = lv_obj_create(parent_);
         lv_obj_remove_style_all(root);
-        lv_obj_set_size(root, size_, size_);
+        lv_obj_set_size(root, size_, height_);
         lv_obj_align(root, LV_ALIGN_CENTER, 0, 0);
         lv_obj_set_style_bg_color(root, lv_color_black(), 0);
         lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(root, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_radius(root, round_ ? LV_RADIUS_CIRCLE : 0, 0);
         lv_obj_set_style_clip_corner(root, true, 0);
         lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);
         return root;
@@ -698,6 +738,25 @@ private:
     void BuildOfflineBar() {
         offline_root_ = lv_obj_create(parent_);
         lv_obj_remove_style_all(offline_root_);
+        if (Compact()) {
+            const bool tall = height_ >= 280;
+            lv_obj_set_size(offline_root_, size_ - 16, tall ? 144 : 108);
+            lv_obj_align(offline_root_, LV_ALIGN_BOTTOM_MID, 0, tall ? -16 : -10);
+            lv_obj_set_flex_flow(offline_root_, LV_FLEX_FLOW_COLUMN);
+            lv_obj_set_flex_align(offline_root_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                                  LV_FLEX_ALIGN_CENTER);
+            lv_obj_set_style_pad_row(offline_root_, 8, 0);
+            lv_obj_remove_flag(offline_root_, LV_OBJ_FLAG_SCROLLABLE);
+
+            lv_obj_t* lbl = lv_label_create(offline_root_);
+            lv_obj_set_style_text_color(lbl, Hex(0xfca5a5), 0);
+            lv_label_set_text(lbl, "网络未连接");
+
+            lv_obj_t* hint = lv_label_create(offline_root_);
+            lv_obj_set_style_text_color(hint, Hex(0x94a3b8), 0);
+            lv_label_set_text(hint, "长按 BOOT 重新配网");
+            return;
+        }
         lv_obj_set_size(offline_root_, 396, 176);
         lv_obj_align(offline_root_, LV_ALIGN_BOTTOM_MID, 0, -34);
         lv_obj_set_flex_flow(offline_root_, LV_FLEX_FLOW_COLUMN);
@@ -1354,17 +1413,19 @@ private:
     // ==================== 4. QR Code Provisioning ====================
     void BuildQr() {
         qr_root_ = MakeFullCircleContainer();
+        const bool compact = Compact();
+        const bool tall = compact && height_ >= 280;
 
         qr_badge_ = lv_obj_create(qr_root_);
         lv_obj_remove_style_all(qr_badge_);
-        lv_obj_set_size(qr_badge_, LV_SIZE_CONTENT, 42);
-        lv_obj_set_style_pad_hor(qr_badge_, 18, 0);
+        lv_obj_set_size(qr_badge_, LV_SIZE_CONTENT, compact ? (tall ? 30 : 28) : 42);
+        lv_obj_set_style_pad_hor(qr_badge_, compact ? 12 : 18, 0);
         lv_obj_set_style_radius(qr_badge_, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(qr_badge_, Hex(0x1f1938), 0);
         lv_obj_set_style_bg_opa(qr_badge_, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(qr_badge_, 2, 0);
+        lv_obj_set_style_border_width(qr_badge_, compact ? 1 : 2, 0);
         lv_obj_set_style_border_color(qr_badge_, Hex(0xa78bfa), 0);
-        lv_obj_align(qr_badge_, LV_ALIGN_TOP_MID, 0, 28);
+        lv_obj_align(qr_badge_, LV_ALIGN_TOP_MID, 0, compact ? (tall ? 14 : 6) : 28);
 
         qr_badge_lbl_ = lv_label_create(qr_badge_);
         lv_obj_set_style_text_color(qr_badge_lbl_, Hex(0xc4b5fd), 0);
@@ -1372,18 +1433,19 @@ private:
         lv_obj_center(qr_badge_lbl_);
 
         qr_target_lbl_ = lv_label_create(qr_root_);
-        lv_obj_set_width(qr_target_lbl_, 280);
+        lv_obj_set_width(qr_target_lbl_, compact ? (size_ - 20) : 280);
         lv_label_set_long_mode(qr_target_lbl_, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_align(qr_target_lbl_, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(qr_target_lbl_, Hex(0x94a3b8), 0);
-        lv_obj_align(qr_target_lbl_, LV_ALIGN_TOP_MID, 0, 74);
+        lv_obj_align(qr_target_lbl_, LV_ALIGN_TOP_MID, 0, compact ? (tall ? 48 : 36) : 74);
 
         // White rounded card hosting crisp vector-drawn QR code
+        const int qr_sz = compact ? (tall ? 180 : 152) : 208;
         qr_card_ = lv_obj_create(qr_root_);
         lv_obj_remove_style_all(qr_card_);
-        lv_obj_set_size(qr_card_, 208, 208);
-        lv_obj_align(qr_card_, LV_ALIGN_TOP_MID, 0, 110);
-        lv_obj_set_style_radius(qr_card_, 20, 0);
+        lv_obj_set_size(qr_card_, qr_sz, qr_sz);
+        lv_obj_align(qr_card_, LV_ALIGN_TOP_MID, 0, compact ? (tall ? 70 : 40) : 110);
+        lv_obj_set_style_radius(qr_card_, compact ? 12 : 20, 0);
         lv_obj_set_style_bg_color(qr_card_, lv_color_white(), 0);
         lv_obj_set_style_bg_opa(qr_card_, LV_OPA_COVER, 0);
         lv_obj_add_flag(qr_card_, LV_OBJ_FLAG_CLICKABLE);
@@ -1405,17 +1467,17 @@ private:
         // Manual fallback card (toggled on tap if camera cannot scan)
         qr_manual_box_ = lv_obj_create(qr_root_);
         lv_obj_remove_style_all(qr_manual_box_);
-        lv_obj_set_size(qr_manual_box_, 310, 184);
-        lv_obj_align(qr_manual_box_, LV_ALIGN_TOP_MID, 0, 122);
-        lv_obj_set_style_radius(qr_manual_box_, 24, 0);
+        lv_obj_set_size(qr_manual_box_, compact ? (size_ - 24) : 310, compact ? 132 : 184);
+        lv_obj_align(qr_manual_box_, LV_ALIGN_TOP_MID, 0, compact ? 48 : 122);
+        lv_obj_set_style_radius(qr_manual_box_, compact ? 14 : 24, 0);
         lv_obj_set_style_bg_color(qr_manual_box_, Hex(0x111827), 0);
         lv_obj_set_style_bg_opa(qr_manual_box_, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(qr_manual_box_, 2, 0);
+        lv_obj_set_style_border_width(qr_manual_box_, compact ? 1 : 2, 0);
         lv_obj_set_style_border_color(qr_manual_box_, Hex(0x334155), 0);
         lv_obj_set_flex_flow(qr_manual_box_, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(qr_manual_box_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
                               LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_row(qr_manual_box_, 10, 0);
+        lv_obj_set_style_pad_row(qr_manual_box_, compact ? 6 : 10, 0);
         lv_obj_add_flag(qr_manual_box_, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_flag(qr_manual_box_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_event_cb(
@@ -1434,15 +1496,24 @@ private:
         lv_label_set_text(qr_manual_ssid_, "Podone");
 
         lv_obj_t* m_ip = lv_label_create(qr_manual_box_);
-        lv_obj_set_style_text_font(m_ip, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_font(m_ip, compact ? &lv_font_montserrat_14 : &lv_font_montserrat_20,
+                                   0);
         lv_obj_set_style_text_color(m_ip, Hex(0xe2e8f0), 0);
         lv_label_set_text(m_ip, "http://192.168.4.1");
 
         // Bottom AP hint
         qr_ap_hint_ = lv_label_create(qr_root_);
-        lv_obj_set_style_text_font(qr_ap_hint_, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_font(
+            qr_ap_hint_, compact ? &lv_font_montserrat_14 : &lv_font_montserrat_20, 0);
         lv_obj_set_style_text_color(qr_ap_hint_, Hex(0x94a3b8), 0);
-        lv_obj_align(qr_ap_hint_, LV_ALIGN_TOP_MID, 0, 326);
+        if (compact) {
+            lv_obj_set_width(qr_ap_hint_, size_ - 12);
+            lv_label_set_long_mode(qr_ap_hint_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+            lv_obj_set_style_text_align(qr_ap_hint_, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_align(qr_ap_hint_, LV_ALIGN_TOP_MID, 0, tall ? 264 : 198);
+        } else {
+            lv_obj_align(qr_ap_hint_, LV_ALIGN_TOP_MID, 0, 326);
+        }
         lv_obj_add_flag(qr_ap_hint_, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(
             qr_ap_hint_,
@@ -1451,17 +1522,20 @@ private:
             },
             LV_EVENT_CLICKED, this);
 
-        // Cancel button
-        qr_cancel_btn_ = MakePillBtn(
-            qr_root_, "取消", 148, 50, Hex(0x1e293b), Hex(0x334155), Hex(0xe2e8f0),
-            [](lv_event_t* e) {
-                auto* self = static_cast<PodoneWifiUi*>(lv_event_get_user_data(e));
-                if (self->cb_.on_cancel_config) {
-                    self->cb_.on_cancel_config();
-                }
-                self->Close();
-            });
-        lv_obj_align(qr_cancel_btn_, LV_ALIGN_BOTTOM_MID, 0, -34);
+        // Cancel button (touch screens only)
+        if (has_touch_) {
+            qr_cancel_btn_ = MakePillBtn(
+                qr_root_, "取消", compact ? 100 : 148, compact ? 32 : 50, Hex(0x1e293b),
+                Hex(0x334155), Hex(0xe2e8f0),
+                [](lv_event_t* e) {
+                    auto* self = static_cast<PodoneWifiUi*>(lv_event_get_user_data(e));
+                    if (self->cb_.on_cancel_config) {
+                        self->cb_.on_cancel_config();
+                    }
+                    self->Close();
+                });
+            lv_obj_align(qr_cancel_btn_, LV_ALIGN_BOTTOM_MID, 0, compact ? -6 : -34);
+        }
     }
 
     void RefreshQrBadge() {
@@ -1499,7 +1573,7 @@ private:
         lv_area_t box;
         lv_obj_get_coords(qr_card_, &box);
         const int32_t card_w = lv_area_get_width(&box);
-        const int32_t usable = card_w - 24;  // 12px quiet zone on each side
+        const int32_t usable = card_w - (Compact() ? 16 : 24);  // quiet zone on each side
         const int32_t scale = std::max<int32_t>(1, usable / qr_modules_);
         const int32_t qr_px = scale * qr_modules_;
         const int32_t ox = box.x1 + (card_w - qr_px) / 2;
@@ -1563,23 +1637,27 @@ private:
             lv_obj_add_flag(qr_manual_box_, LV_OBJ_FLAG_HIDDEN);
         }
 
-        if (can_cancel) {
-            lv_obj_remove_flag(qr_cancel_btn_, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(qr_cancel_btn_, LV_OBJ_FLAG_HIDDEN);
+        if (qr_cancel_btn_) {
+            if (can_cancel) {
+                lv_obj_remove_flag(qr_cancel_btn_, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(qr_cancel_btn_, LV_OBJ_FLAG_HIDDEN);
+            }
         }
     }
 
     // ==================== 5. Connection Feedback ====================
     void BuildFeedback() {
+        const bool compact = Compact();
+        const bool tall = compact && height_ >= 280;
         fb_root_ = lv_obj_create(parent_);
         lv_obj_remove_style_all(fb_root_);
-        lv_obj_set_size(fb_root_, 396, 188);
-        lv_obj_align(fb_root_, LV_ALIGN_BOTTOM_MID, 0, -28);
+        lv_obj_set_size(fb_root_, compact ? (size_ - 16) : 396, compact ? (tall ? 148 : 108) : 188);
+        lv_obj_align(fb_root_, LV_ALIGN_BOTTOM_MID, 0, compact ? (tall ? -16 : -10) : -28);
         lv_obj_set_flex_flow(fb_root_, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(fb_root_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
                               LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_row(fb_root_, 10, 0);
+        lv_obj_set_style_pad_row(fb_root_, compact ? 6 : 10, 0);
         lv_obj_remove_flag(fb_root_, LV_OBJ_FLAG_SCROLLABLE);
 
         fb_title_ = lv_label_create(fb_root_);
@@ -1587,11 +1665,15 @@ private:
         lv_label_set_text(fb_title_, "正在连接");
 
         fb_sub_ = lv_label_create(fb_root_);
-        lv_obj_set_width(fb_sub_, 320);
+        lv_obj_set_width(fb_sub_, compact ? (size_ - 24) : 320);
         lv_label_set_long_mode(fb_sub_, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_align(fb_sub_, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(fb_sub_, Hex(0x94a3b8), 0);
         lv_label_set_text(fb_sub_, "");
+
+        if (!has_touch_) {
+            return;
+        }
 
         lv_obj_t* btn_row = lv_obj_create(fb_root_);
         lv_obj_remove_style_all(btn_row);

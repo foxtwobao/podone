@@ -71,9 +71,9 @@ class PeripheralOwnerControllerTest {
         assertFalse(identity.containsKey("voiceSettings"));
 
         when(params.getValue("podone.voice.models", false))
-                .thenReturn("{\"chatModel\":\" chat-first \",\"ttsModel\":\"speech-first\",\"ttsVoice\":\"voice-1\",\"apiKey\":\"ignored\"}")
+                .thenReturn("{\"chatModel\":\" chat-first \",\"visionModel\":\" vision-first \",\"ttsModel\":\"speech-first\",\"ttsVoice\":\"voice-1\",\"apiKey\":\"ignored\"}")
                 .thenReturn("{\"chatModel\":\"chat-next\",\"ttsModel\":\"speech-next\",\"ttsVoice\":\"voice-2\"}");
-        assertEquals(Map.of("chatModel", "chat-first", "ttsModel", "speech-first", "ttsVoice", "voice-1"),
+        assertEquals(Map.of("chatModel", "chat-first", "visionModel", "vision-first", "ttsModel", "speech-first", "ttsVoice", "voice-1"),
                 controller.owner(request).getData().get("voiceSettings"));
         assertEquals(Map.of("chatModel", "chat-next", "ttsModel", "speech-next", "ttsVoice", "voice-2"),
                 controller.owner(request).getData().get("voiceSettings"));

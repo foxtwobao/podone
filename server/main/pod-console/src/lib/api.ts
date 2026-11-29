@@ -81,6 +81,7 @@ export interface PodOverview {
   voiceConfigured: boolean;
   voiceConfig: {
     chatModel: string;
+    visionModel?: string;
     ttsModel: string;
     defaultVoice: string;
   };
@@ -124,6 +125,7 @@ export interface CoreParamItem {
 
 export interface AdminVoiceConfig {
   chatModel: string;
+  visionModel?: string;
   ttsModel: string;
   ttsVoice: string;
   voiceConfigured: boolean;
@@ -281,6 +283,7 @@ export const api = {
   getAdminRuntime: () => request<AdminRuntime>('/admin/pod/runtime'),
   saveAdminVoiceConfig: (payload: {
     chatModel: string;
+    visionModel?: string;
     ttsModel: string;
     ttsVoice: string;
     botoneUrl: string;

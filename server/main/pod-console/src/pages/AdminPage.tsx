@@ -26,9 +26,11 @@ export function AdminPage() {
   const [voiceCfg, setVoiceCfg] = useState<AdminVoiceConfig | null>(null);
   const [runtime, setRuntime] = useState<AdminRuntime | null>(null);
   const [chatModel, setChatModel] = useState('');
+  const [visionModel, setVisionModel] = useState('');
   const [ttsModel, setTtsModel] = useState('');
   const [ttsVoice, setTtsVoice] = useState('');
   const [customChatModel, setCustomChatModel] = useState(false);
+  const [customVisionModel, setCustomVisionModel] = useState(false);
   const [customTtsModel, setCustomTtsModel] = useState(false);
   const [customTtsVoice, setCustomTtsVoice] = useState(false);
   const [botoneUrl, setBotoneUrl] = useState('');
@@ -71,9 +73,11 @@ export function AdminPage() {
       setVoiceCfg(vc);
       setRuntime(rt);
       setChatModel(vc.chatModel || '');
+      setVisionModel(vc.visionModel || '');
       setTtsModel(vc.ttsModel || '');
       setTtsVoice(vc.ttsVoice || '');
       setCustomChatModel(false);
+      setCustomVisionModel(false);
       setCustomTtsModel(false);
       setCustomTtsVoice(false);
       setBotoneUrl(vc.botoneUrl || '');
@@ -106,6 +110,7 @@ export function AdminPage() {
     try {
       await api.saveAdminVoiceConfig({
         chatModel,
+        visionModel,
         ttsModel,
         ttsVoice,
         botoneUrl,
@@ -339,6 +344,9 @@ export function AdminPage() {
                   const chatOptions = chatModel && !availChat.includes(chatModel)
                     ? [chatModel, ...availChat]
                     : availChat;
+                  const visionOptions = visionModel && !availChat.includes(visionModel)
+                    ? [visionModel, ...availChat]
+                    : availChat;
                   const availTts = runtime?.bridgeProbe?.availableModels?.ttsModels ?? [];
                   const ttsOptions = ttsModel && !availTts.includes(ttsModel)
                     ? [ttsModel, ...availTts]
@@ -379,6 +387,49 @@ export function AdminPage() {
                               <button
                                 type="button"
                                 onClick={() => setCustomChatModel(false)}
+                                className="text-[11px] px-2.5 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-subtle)] cursor-pointer whitespace-nowrap"
+                              >
+                                返回列表
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </Field>
+
+                      <Field label="视觉识别模型 (visionModel，可选)">
+                        {visionOptions.length > 0 && !customVisionModel ? (
+                          <select
+                            className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                            value={visionModel}
+                            onChange={(e) => {
+                              if (e.target.value === '__custom__') {
+                                setCustomVisionModel(true);
+                              } else {
+                                setVisionModel(e.target.value);
+                              }
+                            }}
+                          >
+                            <option value="">默认复用对话模型 ({chatModel || 'chatModel'})</option>
+                            {visionOptions.map((id) => (
+                              <option key={id} value={id}>
+                                {id}
+                                {!availChat.includes(id) ? '（当前配置）' : ''}
+                              </option>
+                            ))}
+                            <option value="__custom__">手动输入其他模型...</option>
+                          </select>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              className="flex-1 px-3 py-2 text-xs font-mono rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                              value={visionModel}
+                              onChange={(e) => setVisionModel(e.target.value)}
+                              placeholder="留空则复用 chatModel，如 deepseek-flash"
+                            />
+                            {visionOptions.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setCustomVisionModel(false)}
                                 className="text-[11px] px-2.5 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-subtle)] cursor-pointer whitespace-nowrap"
                               >
                                 返回列表

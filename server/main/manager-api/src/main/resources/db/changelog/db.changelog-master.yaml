@@ -851,3 +851,10 @@ databaseChangeLog:
         - sqlFile:
             encoding: utf8
             path: classpath:db/changelog/202611271110.sql
+  - changeSet:
+      id: 202611292130
+      author: podone
+      changes:
+        - sqlFile:
+            encoding: utf8
+            path: classpath:db/changelog/202611292130.sql

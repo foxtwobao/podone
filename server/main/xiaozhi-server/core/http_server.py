@@ -13,7 +13,7 @@ class SimpleHttpServer:
         self.config = config
         self.logger = setup_logging()
         self.ota_handler = OTAHandler(config)
-        self.vision_handler = VisionHandler(config)
+        self.vision_handler = VisionHandler(config, peripheral_sessions=peripheral_sessions)
 
     def _get_websocket_url(self, local_ip: str, port: int) -> str:
         """获取websocket地址

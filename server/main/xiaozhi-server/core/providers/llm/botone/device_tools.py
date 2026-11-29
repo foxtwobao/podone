@@ -6,13 +6,18 @@ from aiohttp import web
 from jsonschema import Draft7Validator
 from referencing import Registry
 
-from core.providers.tools.device_mcp.mcp_handler import call_mcp_tool
+from core.providers.tools.device_mcp.mcp_handler import call_mcp_tool, send_mcp_initialize_message
 
 from .client import BotoneError
+
+CAMERA_TOOL_NAME = "self.camera.take_photo"
+CAMERA_TOOL_TIMEOUT = 35
+DEFAULT_TOOL_TIMEOUT = 12
 
 DEFAULT_TOOLS = (
     "self.get_device_status", "self.audio_speaker.set_volume", "self.screen.set_brightness",
     "self.screen.set_theme", "self.screen.play_animation", "self.system.reconfigure_wifi",
+    CAMERA_TOOL_NAME,
 )
 
 VOICE_TOOLS = {
@@ -26,6 +31,15 @@ VOICE_TOOLS = {
                                                                  "maxLength": 200}}, "additionalProperties": False},
     },
 }
+
+
+async def _call_hardware_tool(session, client, name, tool, args):
+    is_camera = tool.get("name") == CAMERA_TOOL_NAME
+    if is_camera and session.conn.features.get("mcp") and session.conn.config.get("server", {}).get("auth_key"):
+        # Refresh the 1-hour vision AuthToken before capture so long online-standby sessions never 401.
+        await send_mcp_initialize_message(session.conn)
+    timeout = CAMERA_TOOL_TIMEOUT if is_camera else DEFAULT_TOOL_TIMEOUT
+    return await call_mcp_tool(session.conn, client, name, args, timeout=timeout)
 
 
 def mount_device_tools(app, sessions, config):
@@ -90,7 +104,7 @@ def mount_device_tools(app, sessions, config):
             if len(calls) >= 128:
                 raise web.HTTPTooManyRequests()
             action = (session.play_voice_tool(body["turnId"], name, args) if name in VOICE_TOOLS
-                      else call_mcp_tool(session.conn, client, name, args, timeout=12))
+                      else _call_hardware_tool(session, client, name, available[name], args))
             calls[execution] = asyncio.create_task(action)
         try:
             result = await asyncio.shield(calls[execution])

@@ -18,10 +18,66 @@ MAX_FILE_SIZE = 5 * 1024 * 1024
 
 
 class VisionHandler(BaseHandler):
-    def __init__(self, config: dict):
+    def __init__(self, config: dict, peripheral_sessions=None):
         super().__init__(config)
         # 初始化认证工具
         self.auth = AuthToken(config["server"]["auth_key"])
+        self.peripheral_sessions = peripheral_sessions
+
+    def _find_peripheral_session(self, device_id: str, client_id: str):
+        if not self.peripheral_sessions or not device_id:
+            return None
+        target_device = device_id.lower()
+        candidates = []
+        for session in list(self.peripheral_sessions):
+            if getattr(session, "closed", False):
+                continue
+            conn = getattr(session, "conn", None)
+            if conn is None or (getattr(conn, "device_id", "") or "").lower() != target_device:
+                continue
+            headers = getattr(conn, "headers", None) or {}
+            conn_client_id = headers.get("client-id", "")
+            if client_id and conn_client_id and conn_client_id != client_id:
+                continue
+            candidates.append(session)
+        if not candidates:
+            return None
+        return max(
+            candidates,
+            key=lambda s: (
+                getattr(s, "hardware_turn", None) is not None,
+                getattr(s, "activity", 0),
+                getattr(getattr(s, "conn", None), "session_id", ""),
+            ),
+        )
+
+    async def _explain_with_botone(
+        self, device_id: str, client_id: str, question: str, image_data: bytes, image_base64: str
+    ) -> str:
+        from core.providers.llm.botone.client import BotoneError
+        from core.providers.llm.botone.session import ERROR_PROMPTS
+        from core.providers.llm.botone.vision import detect_image_mime, explain_image
+
+        session = self._find_peripheral_session(device_id, client_id)
+        if session is None:
+            raise ValueError("设备当前未连接，请稍后再试")
+
+        mime_type = detect_image_mime(image_data)
+        had_cached = bool(
+            isinstance(getattr(session, "vision_credentials", None), dict)
+            and session.vision_credentials.get("baseUrl")
+        )
+        try:
+            credentials = await session.get_vision_config()
+            try:
+                return await explain_image(credentials, question, image_base64, mime_type=mime_type)
+            except BotoneError as err:
+                if err.code == "authorization_required" and had_cached:
+                    refreshed = await session.get_vision_config(refresh=True)
+                    return await explain_image(refreshed, question, image_base64, mime_type=mime_type)
+                raise
+        except BotoneError as err:
+            raise ValueError(ERROR_PROMPTS.get(err.code, "视觉识别暂时不可用，请稍后再试")) from err
 
     def _create_error_response(self, message: str) -> dict:
         """创建统一的错误响应格式"""
@@ -33,8 +89,8 @@ class VisionHandler(BaseHandler):
         auth_header = request.headers.get("Authorization", "")
         client_id = request.headers.get("Client-Id", "")
 
-        # 允许测试客户端跳过认证
-        if client_id == "web_test_client":
+        # 允许测试客户端跳过认证（仅非 Botone 模式下）
+        if client_id == "web_test_client" and not self.config.get("botone", {}).get("url"):
             device_id = request.headers.get("Device-Id", "test_device")
             return True, device_id
 
@@ -100,38 +156,43 @@ class VisionHandler(BaseHandler):
             # 将图片转换为base64编码
             image_base64 = base64.b64encode(image_data).decode("utf-8")
 
-            # 如果开启了智控台，则从智控台获取模型配置
-            current_config = copy.deepcopy(self.config)
-            read_config_from_api = current_config.get("read_config_from_api", False)
-            if read_config_from_api:
-                current_config = await get_private_config_from_api(
-                    current_config,
-                    device_id,
-                    client_id,
+            if self.config.get("botone", {}).get("url"):
+                result = await self._explain_with_botone(
+                    device_id, client_id, question, image_data, image_base64
                 )
-
-            if current_config.get("model_mode") == "omni":
-                from core.multimodal.vision import describe_image
-                result = await describe_image(current_config, image_data, question)
             else:
-                select_vllm_module = current_config["selected_module"].get("VLLM")
-                if not select_vllm_module:
-                    raise ValueError("您还未设置默认的视觉分析模块")
+                # 如果开启了智控台，则从智控台获取模型配置
+                current_config = copy.deepcopy(self.config)
+                read_config_from_api = current_config.get("read_config_from_api", False)
+                if read_config_from_api:
+                    current_config = await get_private_config_from_api(
+                        current_config,
+                        device_id,
+                        client_id,
+                    )
 
-                vllm_type = (
-                    select_vllm_module
-                    if "type" not in current_config["VLLM"][select_vllm_module]
-                    else current_config["VLLM"][select_vllm_module]["type"]
-                )
+                if current_config.get("model_mode") == "omni":
+                    from core.multimodal.vision import describe_image
+                    result = await describe_image(current_config, image_data, question)
+                else:
+                    select_vllm_module = current_config["selected_module"].get("VLLM")
+                    if not select_vllm_module:
+                        raise ValueError("您还未设置默认的视觉分析模块")
 
-                if not vllm_type:
-                    raise ValueError(f"无法找到VLLM模块对应的供应器{vllm_type}")
+                    vllm_type = (
+                        select_vllm_module
+                        if "type" not in current_config["VLLM"][select_vllm_module]
+                        else current_config["VLLM"][select_vllm_module]["type"]
+                    )
 
-                vllm = create_instance(
-                    vllm_type, current_config["VLLM"][select_vllm_module]
-                )
+                    if not vllm_type:
+                        raise ValueError(f"无法找到VLLM模块对应的供应器{vllm_type}")
 
-                result = vllm.response(question, image_base64)
+                    vllm = create_instance(
+                        vllm_type, current_config["VLLM"][select_vllm_module]
+                    )
+
+                    result = vllm.response(question, image_base64)
 
             return_json = {
                 "success": True,

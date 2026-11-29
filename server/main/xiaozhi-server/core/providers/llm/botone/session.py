@@ -101,6 +101,7 @@ class PeripheralSession:
         self.hardware_ready = asyncio.Event()
         self.hardware_calls = {}
         self.audio_tool_turn = None
+        self.vision_credentials = None
         self.targets = set()
         self.groups = set()
         self.seen = deque(maxlen=128)
@@ -281,6 +282,7 @@ class PeripheralSession:
         if self.closed:
             return
         self.closed = True
+        self.vision_credentials = None
         hardware_tasks = list(self.hardware_calls.values())
         self._release_hardware()
         self.conn.clear_queues()
@@ -622,6 +624,26 @@ class PeripheralSession:
             raise BotoneError("tts_configuration_required")
         return {"model": model, "voice": voice_id}
 
+    async def get_vision_config(self, *, refresh=False):
+        identity = await self._identity()
+        voice = (self.owner or {}).get("voiceSettings") or {}
+        model = voice.get("visionModel") or voice.get("chatModel")
+        if not model:
+            raise BotoneError("voice_model_configuration_required")
+        credentials = None if refresh else self.vision_credentials
+        if not (isinstance(credentials, dict) and credentials.get("baseUrl")):
+            grant = await self.bridge.request("speech", identity)
+            credentials = grant.get("tts") if isinstance(grant, dict) else None
+            if isinstance(credentials, dict) and credentials.get("baseUrl"):
+                self.vision_credentials = dict(credentials)
+        if not isinstance(credentials, dict) or not credentials.get("baseUrl"):
+            raise BotoneError("model_connection_required")
+        return {
+            "baseUrl": credentials["baseUrl"],
+            "apiKey": credentials.get("apiKey", ""),
+            "model": model,
+        }
+
     async def _chat(self, text, identity, group=None):
         payload = {**identity, "text": text, "turnId": uuid.uuid4().hex}
         if group:
@@ -653,6 +675,8 @@ class PeripheralSession:
                                 state["started"] = True
                                 self.hardware_run = data.get("runId")
                                 self.hardware_ready.set()
+                                if isinstance(data.get("tts"), dict) and data["tts"].get("baseUrl"):
+                                    self.vision_credentials = dict(data["tts"])
                                 credentials = self.config.get("local_tts")
                                 if not credentials and data.get("tts"):
                                     credentials = {**data["tts"], **speech}

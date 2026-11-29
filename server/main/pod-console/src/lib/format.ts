@@ -34,6 +34,7 @@ export function formatDateTime(value?: string | number | null): string {
 export function boardDisplayName(board?: string | null): string {
   if (!board) return '未知板型';
   if (board === 'waveshare-1.75c') return 'Pod 1.75C 圆屏';
+  if (board === 'esp32-s3-cam') return 'Pod S3-CAM 视觉版';
   return board;
 }
 

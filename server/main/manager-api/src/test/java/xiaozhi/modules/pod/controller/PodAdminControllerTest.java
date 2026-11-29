@@ -53,17 +53,24 @@ class PodAdminControllerTest {
     @Test
     void rejectsInvalidBotoneUrlAndSavesStructuredConfig() {
         var bad = controller.saveVoiceConfig(new PodAdminController.SaveVoiceConfigRequest(
-                "gpt-4.1-mini", "speech-2.6-turbo", "mini-warm", "ftp://bad", List.of()));
+                "gpt-4.1-mini", null, "speech-2.6-turbo", "mini-warm", "ftp://bad", List.of()));
         assertFalse(bad.getCode() == 0);
 
         when(params.updateValueByCode(anyString(), anyString())).thenReturn(1);
         var ok = controller.saveVoiceConfig(new PodAdminController.SaveVoiceConfigRequest(
-                " gpt-4.1-mini ", " speech-2.6-turbo ", " mini-warm ", "https://bot.lab.home.arpa/",
+                " gpt-4.1-mini ", null, " speech-2.6-turbo ", " mini-warm ", "https://bot.lab.home.arpa/",
                 List.of(new PodVoiceOption("mini-warm", "暖声女生", "默认", true))));
         assertTrue(ok.getCode() == 0);
         verify(params).updateValueByCode(eq("podone.voice.models"),
                 eq("{\"chatModel\":\"gpt-4.1-mini\",\"ttsModel\":\"speech-2.6-turbo\",\"ttsVoice\":\"mini-warm\"}"));
         verify(params).updateValueByCode(eq("podone.botone.url"), eq("https://bot.lab.home.arpa"));
+
+        var withVision = controller.saveVoiceConfig(new PodAdminController.SaveVoiceConfigRequest(
+                "deepseek-flash", " qwen-vl-max ", "speech-2.6-turbo", "mini-warm", "https://bot.lab.home.arpa",
+                List.of()));
+        assertTrue(withVision.getCode() == 0);
+        verify(params).updateValueByCode(eq("podone.voice.models"),
+                eq("{\"chatModel\":\"deepseek-flash\",\"visionModel\":\"qwen-vl-max\",\"ttsModel\":\"speech-2.6-turbo\",\"ttsVoice\":\"mini-warm\"}"));
     }
 
     @Test

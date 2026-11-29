@@ -110,3 +110,46 @@ class HardwareToolTests(unittest.IsolatedAsyncioTestCase):
         session._clip.assert_awaited_once_with("好，我先退下。", "config/assets/botone/standby.wav")
         session.conn.websocket.send.assert_awaited_once_with('{"type":"standby"}')
         self.assertEqual((await self.post("call", **{**args, "executionId": "again"})).status, 409)
+
+    async def test_camera_tool_exposed_refreshes_vision_token_and_uses_extended_timeout(self):
+        session = self.sessions[0]
+        await session.conn.mcp_client.add_tool({
+            "name": "self.camera.take_photo",
+            "description": "Take a photo and explain it",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"question": {"type": "string"}},
+                "required": ["question"],
+            },
+        })
+        session.conn.headers = {"device-id": "aa:bb:cc:dd:ee:ff"}
+        session.conn.config = {
+            "botone": {},
+            "server": {"auth_key": "test-auth-key", "vision_explain": "https://pod.example/mcp/vision/explain"},
+        }
+        listed = await (await self.post("list")).json()
+        self.assertIn("self_camera_take_photo", {entry["name"] for entry in listed})
+
+        captured = {}
+        async def fake_call(conn, client, name, args, timeout=30):
+            captured["name"] = name
+            captured["args"] = args
+            captured["timeout"] = timeout
+            return '{"success":true,"response":"桌上有一只橘猫"}'
+
+        with patch("core.providers.llm.botone.device_tools.send_mcp_initialize_message", new_callable=AsyncMock) as init_mock, \
+             patch("core.providers.llm.botone.device_tools.call_mcp_tool", side_effect=fake_call):
+            reply = await self.post(
+                "call",
+                tool="self_camera_take_photo",
+                args={"question": "前面是什么"},
+                executionId="cam-1",
+            )
+            self.assertEqual(reply.status, 200)
+            self.assertEqual(await reply.json(), {"result": '{"success":true,"response":"桌上有一只橘猫"}'})
+            init_mock.assert_awaited_once_with(session.conn)
+            self.assertEqual(captured, {
+                "name": "self_camera_take_photo",
+                "args": {"question": "前面是什么"},
+                "timeout": 35,
+            })

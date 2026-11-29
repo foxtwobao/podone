@@ -1,0 +1,5 @@
+{
+    "manufacturer": "goouuu",
+    "type": "esp32-s3-cam",
+    "target": "esp32s3"
+}

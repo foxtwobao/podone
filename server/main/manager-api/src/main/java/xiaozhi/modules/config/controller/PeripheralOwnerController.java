@@ -109,7 +109,7 @@ public class PeripheralOwnerController {
             return Map.of();
         }
         Map<String, String> voice = new HashMap<>();
-        for (String field : new String[] {"chatModel", "ttsModel", "ttsVoice"}) {
+        for (String field : new String[] {"chatModel", "visionModel", "ttsModel", "ttsVoice"}) {
             if (config.get(field) instanceof String value && StringUtils.isNotBlank(value)) {
                 voice.put(field, value.trim());
             }

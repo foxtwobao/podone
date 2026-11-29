@@ -37,11 +37,46 @@ struct EyeScreen {
         float scale;
     };
     int width = 466;
+    int height = 466;
     int text_w = 284, popup_w = 300;
     Layout large{0, 466, 222, 1.04f};
     Layout small{72, 170, 85, 0.62f};
     int text_y_small = 252, text_h_small = 152;
     float follow_px = 145;
+    bool round = true;
+    bool has_touch = true;
+
+    static EyeScreen Square240(bool has_touch = false) {
+        EyeScreen s;
+        s.width = 240;
+        s.height = 240;
+        s.text_w = 216;
+        s.popup_w = 216;
+        s.large = {0, 240, 114, 0.54f};
+        s.small = {14, 92, 46, 0.34f};
+        s.text_y_small = 112;
+        s.text_h_small = 118;
+        s.follow_px = 75;
+        s.round = false;
+        s.has_touch = has_touch;
+        return s;
+    }
+
+    static EyeScreen Rect240x320(bool has_touch = false) {
+        EyeScreen s;
+        s.width = 240;
+        s.height = 320;
+        s.text_w = 216;
+        s.popup_w = 216;
+        s.large = {0, 320, 142, 0.56f};
+        s.small = {18, 108, 54, 0.36f};
+        s.text_y_small = 132;
+        s.text_h_small = 172;
+        s.follow_px = 75;
+        s.round = false;
+        s.has_touch = has_touch;
+        return s;
+    }
 };
 
 class EyeDisplay : public SpiLcdDisplay {
@@ -112,7 +147,7 @@ public:
                 static_cast<EyeDisplay*>(lv_timer_get_user_data(timer))->Render();
             },
             kFrameMs, this);
-        ESP_LOGI(kTag, "Zero-text EyeUI ready (%dx%d)", screen_.width, screen_.width);
+        ESP_LOGI(kTag, "Zero-text EyeUI ready (%dx%d)", screen_.width, screen_.height);
     }
 
     // Re-derive mood from device state whenever status changes, without showing text.
@@ -210,6 +245,30 @@ public:
         }
     }
 
+    void SetPreviewImage(std::unique_ptr<LvglImage> image) override {
+        const bool show = (image != nullptr);
+        preview_active_.store(show, std::memory_order_relaxed);
+        SpiLcdDisplay::SetPreviewImage(std::move(image));
+        if (!setup_ui_called_)
+            return;
+        DisplayLockGuard lock(this);
+        if (show && preview_image_ && preview_image_cached_) {
+            const auto* dsc = preview_image_cached_->image_dsc();
+            const int target_w = screen_.round ? (screen_.width * 3) / 4 : (screen_.width - 8);
+            const int target_h = screen_.round ? (screen_.height * 3) / 4 : (screen_.height - 8);
+            lv_obj_set_size(preview_image_, target_w, target_h);
+            lv_obj_align(preview_image_, LV_ALIGN_CENTER, 0, 0);
+            if (dsc && dsc->header.w > 0 && dsc->header.h > 0) {
+                const uint32_t sx = (static_cast<uint32_t>(target_w) * 256U) / dsc->header.w;
+                const uint32_t sy = (static_cast<uint32_t>(target_h) * 256U) / dsc->header.h;
+                lv_image_set_scale(preview_image_, std::min(sx, sy));
+            }
+            lv_obj_move_foreground(preview_image_);
+        } else if (!show && canvas_) {
+            InvalidateArea({0, 0, screen_.width - 1, screen_.height - 1});
+        }
+    }
+
     void UpdateStatusBar(bool update_all = false) override {
         (void)update_all;
         auto& board = Board::GetInstance();
@@ -240,6 +299,7 @@ public:
         if (!setup_ui_called_)
             return;
         DisplayLockGuard lock(this);
+        has_battery_ = has_bat;
         if (has_bat) {
             const bool newly_charging = charging && !charging_;
             battery_pct_ = std::clamp(level, 0, 100);
@@ -250,6 +310,9 @@ public:
                 hud_peek_until_ = charging_since_ + 3000;
                 React(eyes::Mood::Happy, charging_since_, 1800);
             }
+        } else {
+            charging_ = false;
+            discharging_ = false;
         }
         muted_state_ = is_muted;
         wifi_state_ = wstate;
@@ -423,7 +486,17 @@ private:
         return layout == Layout::Small ? screen_.small : screen_.large;
     }
     int CenterX() const { return screen_.width / 2; }
-    int CenterY() const { return screen_.width / 2; }
+    int CenterY() const { return screen_.height / 2; }
+    int32_t Px(int32_t base466) const {
+        if (screen_.width == 466)
+            return base466;
+        return std::lround(base466 * (static_cast<float>(screen_.width) / 466.0f));
+    }
+    int32_t Py(int32_t base466) const {
+        if (screen_.height == 466)
+            return base466;
+        return std::lround(base466 * (static_cast<float>(screen_.height) / 466.0f));
+    }
 
     struct EyeGeom {
         int32_t cx = 0, cy = 0, w = 0, h = 0, tilt10 = 0, body_opa = 0;
@@ -439,6 +512,7 @@ private:
         DeviceState dev_state = kDeviceStateUnknown;
         eyes::Mood mood = eyes::Mood::Idle;
         WifiState wifi = WifiState::Strong;
+        bool has_battery = false;
         int battery_pct = 100;
         bool charging = false;
         bool muted = false;
@@ -485,6 +559,7 @@ private:
     std::atomic<float> tilt_x_{0}, tilt_y_{0};
     std::atomic<bool> dizzy_{false};
     std::atomic<bool> sleep_mode_{false};
+    std::atomic<bool> preview_active_{false};
 
     // Audio envelope state
     std::atomic<float> in_level_{0}, out_level_{0};
@@ -493,6 +568,7 @@ private:
     bool turn_audio_started_ = false;
 
     // Telemetry state
+    bool has_battery_ = false;
     int battery_pct_ = 100;
     bool charging_ = false;
     bool discharging_ = true;
@@ -547,7 +623,7 @@ private:
         podone::PodoneWifiUi::Callbacks cbs;
         cbs.on_close = [this]() {
             SyncLayoutForOverlay();
-            InvalidateArea({0, 0, screen_.width - 1, screen_.width - 1});
+            InvalidateArea({0, 0, screen_.width - 1, screen_.height - 1});
         };
         cbs.on_scan_request = [this]() {
             if (on_wifi_scan_request_)
@@ -616,7 +692,8 @@ private:
             info.brightness_pct = get_brightness_pct_ ? get_brightness_pct_() : 100;
             return info;
         };
-        wifi_ui_.Setup(lv_screen_active(), screen_.width, std::move(cbs));
+        wifi_ui_.Setup(lv_screen_active(), screen_.width, screen_.height, std::move(cbs),
+                       screen_.round, screen_.has_touch);
     }
 
     void SyncLayoutForOverlay() {
@@ -835,7 +912,7 @@ private:
             default:
                 if (wifi_state_ == WifiState::Offline)
                     return Mood::Sad;
-                if (discharging_ && battery_pct_ <= 15)
+                if (has_battery_ && discharging_ && battery_pct_ <= 15)
                     return Mood::Sleepy;
                 return Mood::Idle;
         }
@@ -918,6 +995,8 @@ private:
     }
 
     void PollTouch(uint32_t now) {
+        if (!screen_.has_touch)
+            return;
         static constexpr int kLockPx = 12;
         static constexpr int kSwipePx = 42;
         static constexpr uint32_t kFollowAfterMs = 360;
@@ -1266,40 +1345,156 @@ private:
         const int32_t cx = ox + CenterX(), cy = oy + CenterY();
         const float t = vis_.anim_tick * 0.06f;
 
-        if (vis_.sleeping) {
-            const uint8_t opa = static_cast<uint8_t>(45 + 55 * (0.5f + 0.5f * std::sin(t * 1.3f)));
-            DrawPill(layer, cx, oy + 444, 8, 8, Hex(0x94a3b8), opa);
+        if (!screen_.round) {
+            auto draw_frame = [&](int32_t border_w, lv_color_t col, lv_opa_t opa) {
+                if (opa == 0)
+                    return;
+                lv_draw_rect_dsc_t dsc;
+                lv_draw_rect_dsc_init(&dsc);
+                dsc.bg_opa = LV_OPA_TRANSP;
+                dsc.border_color = col;
+                dsc.border_opa = opa;
+                dsc.border_width = border_w;
+                dsc.radius = 12;
+                const lv_area_t box = {ox + 2, oy + 2, ox + screen_.width - 3,
+                                       oy + screen_.height - 3};
+                lv_draw_rect(layer, &dsc, &box);
+            };
+            if (vis_.sleeping) {
+                const uint8_t opa =
+                    static_cast<uint8_t>(45 + 55 * (0.5f + 0.5f * std::sin(t * 1.3f)));
+                DrawPill(layer, cx, oy + screen_.height - 14, 6, 6, Hex(0x94a3b8), opa);
+                return;
+            }
+            if (vis_.dev_state == kDeviceStateListening) {
+                const float pulse = std::max(vis_.mouth_amp, 0.5f + 0.5f * std::sin(t * 4.2f));
+                const int32_t w = 3 + static_cast<int32_t>(2 * pulse);
+                const uint8_t opa = static_cast<uint8_t>(110 + 125 * pulse);
+                draw_frame(w, Hex(0x38bdf8), opa);
+            } else if (vis_.dev_state == kDeviceStateConnecting ||
+                       ((vis_.dev_state == kDeviceStateSpeaking ||
+                         vis_.dev_state == kDeviceStateNotifying) &&
+                        !vis_.turn_audio_started)) {
+                const float pulse = 0.5f + 0.5f * std::sin(t * 3.8f);
+                draw_frame(4, Hex(0xa78bfa), static_cast<uint8_t>(90 + 145 * pulse));
+            } else if (vis_.dev_state == kDeviceStateSpeaking ||
+                       vis_.dev_state == kDeviceStateNotifying) {
+                const float amp = vis_.voice_playing ? (0.35f + 0.65f * vis_.mouth_amp) : 0.2f;
+                const int32_t w = 3 + static_cast<int32_t>(2 * amp);
+                const uint8_t opa = static_cast<uint8_t>(85 + 115 * amp);
+                draw_frame(w, Hex(0x34d399), opa);
+            } else if (vis_.dev_state == kDeviceStateFatalError) {
+                const uint8_t opa =
+                    static_cast<uint8_t>(100 + 135 * std::fabs(std::sin(t * 3.0f)));
+                draw_frame(4, Hex(0xf87171), opa);
+            }
             return;
         }
+
+        if (vis_.sleeping) {
+            const uint8_t opa = static_cast<uint8_t>(45 + 55 * (0.5f + 0.5f * std::sin(t * 1.3f)));
+            DrawPill(layer, cx, oy + Px(444), std::max<int32_t>(4, Px(8)),
+                     std::max<int32_t>(4, Px(8)), Hex(0x94a3b8), opa);
+            return;
+        }
+        const uint16_t halo_r = static_cast<uint16_t>(Px(224));
         if (vis_.dev_state == kDeviceStateListening) {
             const float pulse = std::max(vis_.mouth_amp, 0.5f + 0.5f * std::sin(t * 4.2f));
             const int32_t w = 4 + static_cast<int32_t>(3 * pulse);
             const uint8_t opa = static_cast<uint8_t>(110 + 125 * pulse);
-            DrawArc(layer, cx, cy, 224, w, 0, 360, Hex(0x38bdf8), opa);
+            DrawArc(layer, cx, cy, halo_r, w, 0, 360, Hex(0x38bdf8), opa);
         } else if (vis_.dev_state == kDeviceStateConnecting ||
                    ((vis_.dev_state == kDeviceStateSpeaking ||
                      vis_.dev_state == kDeviceStateNotifying) &&
                     !vis_.turn_audio_started)) {
-            DrawArc(layer, cx, cy, 224, 4, 0, 360, Hex(0xa78bfa), 48);
+            DrawArc(layer, cx, cy, halo_r, 4, 0, 360, Hex(0xa78bfa), 48);
             const int32_t a = static_cast<int32_t>(t * 165.0f) % 360;
-            DrawArc(layer, cx, cy, 224, 6, a, a + 105, Hex(0xa78bfa), 235);
-            DrawArc(layer, cx, cy, 224, 6, (a + 180) % 360, (a + 245) % 360, Hex(0xa78bfa), 210);
+            DrawArc(layer, cx, cy, halo_r, 6, a, a + 105, Hex(0xa78bfa), 235);
+            DrawArc(layer, cx, cy, halo_r, 6, (a + 180) % 360, (a + 245) % 360, Hex(0xa78bfa), 210);
         } else if (vis_.dev_state == kDeviceStateSpeaking ||
                    vis_.dev_state == kDeviceStateNotifying) {
             const float amp = vis_.voice_playing ? (0.35f + 0.65f * vis_.mouth_amp) : 0.2f;
             const int32_t w = 4 + static_cast<int32_t>(3 * amp);
             const uint8_t opa = static_cast<uint8_t>(85 + 115 * amp);
-            DrawArc(layer, cx, cy, 224, w, 28, 152, Hex(0x34d399), opa);
-            DrawArc(layer, cx, cy, 224, w, 208, 332, Hex(0x34d399), opa);
+            DrawArc(layer, cx, cy, halo_r, w, 28, 152, Hex(0x34d399), opa);
+            DrawArc(layer, cx, cy, halo_r, w, 208, 332, Hex(0x34d399), opa);
         } else if (vis_.dev_state == kDeviceStateFatalError) {
             const uint8_t opa = static_cast<uint8_t>(100 + 135 * std::fabs(std::sin(t * 3.0f)));
-            DrawArc(layer, cx, cy, 224, 5, 225, 315, Hex(0xf87171), opa);
+            DrawArc(layer, cx, cy, halo_r, 5, 225, 315, Hex(0xf87171), opa);
         }
     }
 
     void DrawTopTelemetry(lv_layer_t* layer, int32_t ox, int32_t oy) const {
         const int32_t cx = ox + CenterX(), cy = oy + CenterY();
         const float t = vis_.anim_tick * 0.06f;
+
+        if (!screen_.round) {
+            const bool net_abnormal = vis_.wifi != WifiState::Strong;
+            const uint8_t net_opa = net_abnormal ? 255 : vis_.hud_opa;
+            if (net_opa > 6) {
+                if (vis_.wifi == WifiState::Connecting) {
+                    const uint8_t pulse = static_cast<uint8_t>(
+                        (0.35f + 0.65f * std::fabs(std::sin(t * 3.2f))) * net_opa);
+                    DrawPill(layer, ox + 20, oy + 16, 14, 5, Hex(0xa78bfa), pulse);
+                } else if (vis_.wifi == WifiState::Offline) {
+                    const uint8_t flash = static_cast<uint8_t>(
+                        (0.45f + 0.55f * std::fabs(std::sin(t * 3.2f))) * net_opa);
+                    DrawPill(layer, ox + 20, oy + 16, 14, 5, Hex(0xf87171), flash);
+                } else {
+                    const int bars = vis_.wifi == WifiState::Strong
+                                         ? 3
+                                         : (vis_.wifi == WifiState::Medium ? 2 : 1);
+                    const lv_color_t col =
+                        vis_.wifi == WifiState::Weak ? Hex(0xfbbf24) : Hex(0x38bdf8);
+                    for (int i = 0; i < 3; ++i) {
+                        const int32_t bh = 5 + i * 3;
+                        const bool on = i < bars;
+                        DrawPill(layer, ox + 14 + i * 6, oy + 20 - bh / 2, 3, bh,
+                                 on ? col : Hex(0x475569), on ? net_opa : net_opa / 3);
+                    }
+                }
+            }
+            if (vis_.has_battery) {
+                const bool bat_abnormal = vis_.charging || vis_.battery_pct <= 20;
+                const uint8_t bat_opa = bat_abnormal ? 255 : vis_.hud_opa;
+                if (bat_opa > 6) {
+                    const int32_t bx = ox + screen_.width - 24, by = oy + 16;
+                    DrawPill(layer, bx, by, 22, 6, Hex(0x475569), bat_opa / 3);
+                    lv_color_t bat_col = Hex(0xe2e8f0);
+                    uint8_t fill_opa = bat_opa;
+                    if (vis_.charging) {
+                        bat_col = Hex(0x4ade80);
+                    } else if (vis_.battery_pct <= 20) {
+                        bat_col = Hex(0xf87171);
+                        fill_opa = static_cast<uint8_t>(
+                            (0.5f + 0.5f * std::fabs(std::sin(t * 3.0f))) * bat_opa);
+                    } else if (vis_.battery_pct > 50) {
+                        bat_col = Hex(0x34d399);
+                    }
+                    const int32_t fw = std::max<int32_t>(4, (22 * vis_.battery_pct) / 100);
+                    DrawPill(layer, bx - (22 - fw) / 2, by, fw, 6, bat_col, fill_opa);
+                }
+            }
+            if (vis_.muted) {
+                const int32_t mx = cx, my = oy + 16;
+                DrawPill(layer, mx, my, 5, 8, Hex(0xf87171), 235);
+                lv_draw_line_dsc_t slash;
+                lv_draw_line_dsc_init(&slash);
+                slash.color = Hex(0xf87171);
+                slash.opa = 255;
+                slash.width = 2;
+                slash.round_start = slash.round_end = 1;
+                slash.p1 = {static_cast<lv_value_precise_t>(mx - 5),
+                            static_cast<lv_value_precise_t>(my + 5)};
+                slash.p2 = {static_cast<lv_value_precise_t>(mx + 5),
+                            static_cast<lv_value_precise_t>(my - 5)};
+                lv_draw_line(layer, &slash);
+            } else if (vis_.dev_state == kDeviceStateListening) {
+                const int32_t d = 5 + static_cast<int32_t>(2 * std::sin(t * 5.0f));
+                DrawPill(layer, cx, oy + 16, d, d, Hex(0x38bdf8), 240);
+            }
+            return;
+        }
 
         // Top-left Wi-Fi arc (226..256 deg)
         const bool net_abnormal = vis_.wifi != WifiState::Strong;
@@ -1335,23 +1530,25 @@ private:
         }
 
         // Top-right battery arc (284..316 deg)
-        const bool bat_abnormal = vis_.charging || vis_.battery_pct <= 20;
-        const uint8_t bat_opa = bat_abnormal ? 255 : vis_.hud_opa;
-        if (bat_opa > 6) {
-            DrawArc(layer, cx, cy, 212, 6, 284, 316, Hex(0x475569), bat_opa / 3);
-            lv_color_t bat_col = Hex(0xe2e8f0);
-            uint8_t fill_opa = bat_opa;
-            if (vis_.charging) {
-                bat_col = Hex(0x4ade80);
-            } else if (vis_.battery_pct <= 20) {
-                bat_col = Hex(0xf87171);
-                fill_opa = static_cast<uint8_t>(
-                    (0.5f + 0.5f * std::fabs(std::sin(t * 3.0f))) * bat_opa);
-            } else if (vis_.battery_pct > 50) {
-                bat_col = Hex(0x34d399);
+        if (vis_.has_battery) {
+            const bool bat_abnormal = vis_.charging || vis_.battery_pct <= 20;
+            const uint8_t bat_opa = bat_abnormal ? 255 : vis_.hud_opa;
+            if (bat_opa > 6) {
+                DrawArc(layer, cx, cy, 212, 6, 284, 316, Hex(0x475569), bat_opa / 3);
+                lv_color_t bat_col = Hex(0xe2e8f0);
+                uint8_t fill_opa = bat_opa;
+                if (vis_.charging) {
+                    bat_col = Hex(0x4ade80);
+                } else if (vis_.battery_pct <= 20) {
+                    bat_col = Hex(0xf87171);
+                    fill_opa = static_cast<uint8_t>(
+                        (0.5f + 0.5f * std::fabs(std::sin(t * 3.0f))) * bat_opa);
+                } else if (vis_.battery_pct > 50) {
+                    bat_col = Hex(0x34d399);
+                }
+                const int32_t span = std::max<int32_t>(3, (32 * vis_.battery_pct) / 100);
+                DrawArc(layer, cx, cy, 212, 6, 284, 284 + span, bat_col, fill_opa);
             }
-            const int32_t span = std::max<int32_t>(3, (32 * vis_.battery_pct) / 100);
-            DrawArc(layer, cx, cy, 212, 6, 284, 284 + span, bat_col, fill_opa);
         }
 
         // 12 o'clock mute icon or listening dot
@@ -1376,7 +1573,9 @@ private:
     }
 
     void DrawBottomCharging(lv_layer_t* layer, int32_t ox, int32_t oy) const {
-        if (!vis_.charging || vis_.show_system_text)
+        if (!vis_.has_battery || !vis_.charging || vis_.show_system_text)
+            return;
+        if (!screen_.round)
             return;
         const int32_t cx = ox + CenterX(), cy = oy + CenterY();
         const float t = vis_.anim_tick * 0.06f;
@@ -1395,32 +1594,42 @@ private:
         const int32_t cx = ox + CenterX();
 
         if (vis_.blush_opa > 6) {
-            DrawPill(layer, cx - 124, oy + 292, 38, 18, Hex(0xf472b6), vis_.blush_opa);
-            DrawPill(layer, cx + 124, oy + 292, 38, 18, Hex(0xf472b6), vis_.blush_opa);
+            const int32_t bx = Px(124), by = oy + Py(292);
+            const int32_t bw = std::max<int32_t>(10, Px(38));
+            const int32_t bh = std::max<int32_t>(5, Px(18));
+            DrawPill(layer, cx - bx, by, bw, bh, Hex(0xf472b6), vis_.blush_opa);
+            DrawPill(layer, cx + bx, by, bw, bh, Hex(0xf472b6), vis_.blush_opa);
         }
 
-        const int32_t my = oy + 360;
+        const int32_t my = oy + Py(360);
+        const float s = static_cast<float>(screen_.width) / 466.0f;
+        const int32_t bar_w = std::max<int32_t>(3, Px(6));
+        const int32_t bar_min_h = std::max<int32_t>(3, Px(6));
         const float t = vis_.mouth_tick * 0.02f;
         if (vis_.dev_state == kDeviceStateListening) {
             const bool active_mic = (vis_.mouth_amp > 0.025f);
             const float drive = active_mic ? std::min(1.0f, 0.2f + 0.95f * vis_.mouth_amp) : 0.0f;
+            const int32_t step = std::max<int32_t>(6, Px(14));
             for (int i = 0; i < 7; ++i) {
                 const float env = 1.0f - std::abs(i - 3) * 0.2f;
                 const float osc =
                     active_mic ? std::fabs(std::sin(t * 7.5f + i * 1.1f) * std::cos(t * 3.1f + i))
                                : 0.0f;
                 const int32_t h =
-                    active_mic ? std::max<int32_t>(6, std::lround((7 + 28 * drive * osc) * env)) : 6;
-                DrawPill(layer, cx + (i - 3) * 14, my, 6, h, Hex(0x38bdf8),
+                    active_mic ? std::max<int32_t>(bar_min_h,
+                                                   std::lround((7 + 28 * drive * osc) * env * s))
+                               : bar_min_h;
+                DrawPill(layer, cx + (i - 3) * step, my, bar_w, h, Hex(0x38bdf8),
                          active_mic ? 240 : 175);
             }
         } else if ((vis_.dev_state == kDeviceStateSpeaking ||
                     vis_.dev_state == kDeviceStateNotifying) &&
                    vis_.turn_audio_started) {
             if (vis_.mood == eyes::Mood::Surprised) {
-                const int32_t r =
-                    11 + static_cast<int32_t>(6 * (vis_.voice_playing ? vis_.mouth_amp : 0.0f));
-                DrawArc(layer, cx, my, static_cast<uint16_t>(r), 5, 0, 360, Hex(0x34d399), 240);
+                const int32_t r = std::max<int32_t>(
+                    5, std::lround((11 + 6 * (vis_.voice_playing ? vis_.mouth_amp : 0.0f)) * s));
+                DrawArc(layer, cx, my, static_cast<uint16_t>(r), std::max<int32_t>(3, Px(5)), 0,
+                        360, Hex(0x34d399), 240);
             } else {
                 const lv_color_t col = vis_.mood == eyes::Mood::Angry
                                            ? Hex(0xfb923c)
@@ -1428,17 +1637,21 @@ private:
                                                                               : Hex(0x34d399));
                 const float drive =
                     vis_.voice_playing ? std::min(1.0f, 0.22f + 0.95f * vis_.mouth_amp) : 0.0f;
+                const int32_t step = std::max<int32_t>(6, Px(13));
                 for (int i = 0; i < 9; ++i) {
                     const float bias = 1.0f - std::abs(i - 4) * 0.16f;
                     const float osc =
                         vis_.voice_playing ? std::fabs(std::sin(t * 10.0f + i * 0.9f)) : 0.0f;
                     const int32_t h =
                         vis_.voice_playing
-                            ? std::max<int32_t>(6, std::lround((8 + 30 * drive * osc) * bias))
-                            : 6;
+                            ? std::max<int32_t>(bar_min_h,
+                                                std::lround((8 + 30 * drive * osc) * bias * s))
+                            : bar_min_h;
                     const int32_t dy =
-                        vis_.mood == eyes::Mood::Happy ? -std::abs(i - 4) * 2 : 0;
-                    DrawPill(layer, cx + (i - 4) * 13, my + dy, 6, h, col,
+                        vis_.mood == eyes::Mood::Happy
+                            ? -static_cast<int32_t>(std::lround(std::abs(i - 4) * 2 * s))
+                            : 0;
+                    DrawPill(layer, cx + (i - 4) * step, my + dy, bar_w, h, col,
                              vis_.voice_playing ? 245 : 170);
                 }
             }
@@ -1446,14 +1659,17 @@ private:
                    ((vis_.dev_state == kDeviceStateSpeaking ||
                      vis_.dev_state == kDeviceStateNotifying) &&
                     !vis_.turn_audio_started)) {
+            const int32_t step = std::max<int32_t>(8, Px(18));
+            const int32_t dot = std::max<int32_t>(5, Px(9));
             for (int i = -1; i <= 1; ++i) {
-                const float s = std::max(0.0f, std::sin(t * 4.2f - i * 0.6f));
-                const int32_t dy = -static_cast<int32_t>(s * 8.0f);
-                const uint8_t opa = static_cast<uint8_t>(90 + 165 * s);
-                DrawPill(layer, cx + i * 18, my + dy, 9, 9, Hex(0xa78bfa), opa);
+                const float bounce = std::max(0.0f, std::sin(t * 4.2f - i * 0.6f));
+                const int32_t dy = -static_cast<int32_t>(std::lround(bounce * 8.0f * s));
+                const uint8_t opa = static_cast<uint8_t>(90 + 165 * bounce);
+                DrawPill(layer, cx + i * step, my + dy, dot, dot, Hex(0xa78bfa), opa);
             }
         } else if (vis_.mood == eyes::Mood::Happy || vis_.mood == eyes::Mood::Excited) {
-            DrawArc(layer, cx, my - 6, 16, 4, 35, 145, Hex(0xf472b6), 215);
+            DrawArc(layer, cx, my - Px(6), static_cast<uint16_t>(std::max<int32_t>(7, Px(16))),
+                    std::max<int32_t>(2, Px(4)), 35, 145, Hex(0xf472b6), 215);
         }
     }
 
@@ -1568,14 +1784,26 @@ private:
         InvalidateArea(u);
     }
 
-    // Invalidate only the 4 perimeter bands of the circular outer halo to avoid
+    // Invalidate only the 4 perimeter bands of the outer halo to avoid
     // redrawing the central eye region at high frequency.
     void InvalidateOuterHaloBands() {
         const int32_t w = screen_.width;
-        InvalidateArea({0, 0, w - 1, 78});
-        InvalidateArea({0, w - 79, w - 1, w - 1});
-        InvalidateArea({0, 79, 82, w - 80});
-        InvalidateArea({w - 83, 79, w - 1, w - 80});
+        const int32_t h = screen_.height;
+        if (!screen_.round) {
+            const int32_t top_b = 28;
+            const int32_t edge = 18;
+            InvalidateArea({0, 0, w - 1, top_b});
+            InvalidateArea({0, h - edge - 1, w - 1, h - 1});
+            InvalidateArea({0, top_b + 1, edge, h - edge - 2});
+            InvalidateArea({w - edge - 1, top_b + 1, w - 1, h - edge - 2});
+            return;
+        }
+        const int32_t tb = Py(78);
+        const int32_t lr = Px(82);
+        InvalidateArea({0, 0, w - 1, tb});
+        InvalidateArea({0, h - tb - 1, w - 1, h - 1});
+        InvalidateArea({0, tb + 1, lr, h - tb - 2});
+        InvalidateArea({w - lr - 1, tb + 1, w - 1, h - tb - 2});
     }
 
     void LogStats(uint32_t now) {
@@ -1608,7 +1836,7 @@ private:
         const bool dimmed = sleep_mode_.load(std::memory_order_relaxed);
         const auto dev_state = Application::GetInstance().GetDeviceState();
         SyncWifiUi(now, dev_state, dimmed);
-        if (dimmed || wifi_ui_.IsFullScreen())
+        if (dimmed || wifi_ui_.IsFullScreen() || preview_active_.load(std::memory_order_relaxed))
             return;
 
         // Smooth audio envelopes (fast attack, smooth decay) with staleness guard
@@ -1684,6 +1912,7 @@ private:
         vis_.dev_state = dev_state;
         vis_.mood = mood;
         vis_.wifi = wifi_state_;
+        vis_.has_battery = has_battery_;
         vis_.battery_pct = battery_pct_;
         vis_.charging = charging_;
         vis_.muted = muted_state_;
@@ -1701,13 +1930,13 @@ private:
         // 1. Quick ring full-overlay invalidation only while visible/animating
         if (vis_.quick_ring_opa != prev_vis_.quick_ring_opa ||
             (vis_.quick_ring_opa > 0 && vis_.muted != prev_vis_.muted)) {
-            InvalidateArea({0, 0, screen_.width - 1, screen_.width - 1});
+            InvalidateArea({0, 0, screen_.width - 1, screen_.height - 1});
         }
 
         // 2. Blush patches
         if (vis_.blush_opa != prev_vis_.blush_opa) {
-            InvalidateArea({CenterX() - 150, 276, CenterX() - 98, 308});
-            InvalidateArea({CenterX() + 98, 276, CenterX() + 150, 308});
+            InvalidateArea({CenterX() - Px(150), Py(276), CenterX() - Px(98), Py(308)});
+            InvalidateArea({CenterX() + Px(98), Py(276), CenterX() + Px(150), Py(308)});
         }
 
         // 3. Voice mouth region (50Hz only while active)
@@ -1717,7 +1946,7 @@ private:
              dev_state == kDeviceStateNotifying || dev_state == kDeviceStateConnecting ||
              mood == eyes::Mood::Happy || mood == eyes::Mood::Excited);
         const lv_area_t mouth_box =
-            mouth_active ? lv_area_t{CenterX() - 80, 330, CenterX() + 80, 392}
+            mouth_active ? lv_area_t{CenterX() - Px(80), Py(330), CenterX() + Px(80), Py(392)}
                          : lv_area_t{0, 0, -1, -1};
         const bool mouth_anim =
             dev_state == kDeviceStateListening || dev_state == kDeviceStateSpeaking ||
@@ -1732,8 +1961,9 @@ private:
         const bool halo_active = !vis_.show_system_text &&
                                  (vis_.sleeping || HasOuterHalo(dev_state, vis_.wifi));
         const bool top_active =
-            vis_.hud_opa > 6 || vis_.wifi != WifiState::Strong || vis_.charging ||
-            vis_.battery_pct <= 20 || vis_.muted || dev_state == kDeviceStateListening;
+            vis_.hud_opa > 6 || vis_.wifi != WifiState::Strong ||
+            (vis_.has_battery && (vis_.charging || vis_.battery_pct <= 20)) || vis_.muted ||
+            dev_state == kDeviceStateListening;
         const bool halo_anim_bands = halo_active && (vis_.anim_tick != prev_vis_.anim_tick);
         const bool halo_changed =
             (vis_.dev_state != prev_vis_.dev_state) ||
@@ -1744,22 +1974,28 @@ private:
             InvalidateOuterHaloBands();
         } else {
             const lv_area_t top_box =
-                top_active ? lv_area_t{80, 8, screen_.width - 81, 74} : lv_area_t{0, 0, -1, -1};
+                top_active
+                    ? (screen_.round ? lv_area_t{Px(80), Px(8), screen_.width - Px(81), Px(74)}
+                                     : lv_area_t{4, 4, screen_.width - 5, 28})
+                    : lv_area_t{0, 0, -1, -1};
             if (vis_.hud_opa != prev_vis_.hud_opa || vis_.wifi != prev_vis_.wifi ||
-                vis_.muted != prev_vis_.muted || vis_.charging != prev_vis_.charging ||
+                vis_.muted != prev_vis_.muted || vis_.has_battery != prev_vis_.has_battery ||
+                vis_.charging != prev_vis_.charging ||
                 vis_.battery_pct != prev_vis_.battery_pct ||
                 ((vis_.wifi == WifiState::Connecting || vis_.wifi == WifiState::Offline ||
-                  vis_.battery_pct <= 20) &&
+                  (vis_.has_battery && vis_.battery_pct <= 20)) &&
                  vis_.anim_tick != prev_vis_.anim_tick) ||
                 memcmp(&top_box, &prev_top_hud_box_, sizeof(top_box)) != 0) {
                 Invalidate(prev_top_hud_box_, top_box);
                 prev_top_hud_box_ = top_box;
             }
             const lv_area_t bot_box =
-                (vis_.charging && !vis_.show_system_text)
-                    ? lv_area_t{120, screen_.width - 56, screen_.width - 121, screen_.width - 8}
+                (vis_.has_battery && vis_.charging && !vis_.show_system_text && screen_.round)
+                    ? lv_area_t{Px(120), screen_.width - Px(56), screen_.width - Px(121),
+                                screen_.width - Px(8)}
                     : lv_area_t{0, 0, -1, -1};
-            if ((vis_.charging && !vis_.show_system_text && vis_.anim_tick != prev_vis_.anim_tick) ||
+            if ((vis_.has_battery && vis_.charging && !vis_.show_system_text && screen_.round &&
+                 vis_.anim_tick != prev_vis_.anim_tick) ||
                 memcmp(&bot_box, &prev_bot_hud_box_, sizeof(bot_box)) != 0) {
                 Invalidate(prev_bot_hud_box_, bot_box);
                 prev_bot_hud_box_ = bot_box;

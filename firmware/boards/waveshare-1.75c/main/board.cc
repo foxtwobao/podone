@@ -565,7 +565,8 @@ public:
     bool KeepWebsocketInStandby() const override { return true; }
 
     virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
-        if (level != PowerSaveLevel::LOW_POWER) {
+        if (level != PowerSaveLevel::LOW_POWER &&
+            !Application::GetInstance().IsConnectingInStandby()) {
             power_save_timer_->WakeUp();
             if (display_->ScreenSleeping()) {
                 display_->SetPowerSaveMode(false);

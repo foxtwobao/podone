@@ -42,6 +42,7 @@ public class PodAdminController {
 
     public record SaveVoiceConfigRequest(
             @Size(max = 128) String chatModel,
+            @Size(max = 128) String visionModel,
             @Size(max = 128) String ttsModel,
             @Size(max = 128) String ttsVoice,
             @Size(max = 256) String botoneUrl,
@@ -55,6 +56,7 @@ public class PodAdminController {
         Map<String, String> models = voiceConfigService.getVoiceModels();
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("chatModel", StringUtils.defaultString(models.get("chatModel")));
+        data.put("visionModel", StringUtils.defaultString(models.get("visionModel")));
         data.put("ttsModel", StringUtils.defaultString(models.get("ttsModel")));
         data.put("ttsVoice", StringUtils.defaultString(models.get("ttsVoice")));
         data.put("voiceConfigured", voiceConfigService.isVoiceConfigured(models));
@@ -107,6 +109,7 @@ public class PodAdminController {
         try {
             voiceConfigService.saveVoiceConfig(
                     request.chatModel(),
+                    request.visionModel(),
                     request.ttsModel(),
                     request.ttsVoice(),
                     request.botoneUrl(),
